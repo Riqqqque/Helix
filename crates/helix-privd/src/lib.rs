@@ -305,6 +305,24 @@ pub enum BrokerRequest {
         instance_id: String,
         days: u16,
     },
+    /// Saves extra Java flags for a Minecraft server; an empty list clears them.
+    SetCustomJvmFlags {
+        instance_id: String,
+        flags: Vec<String>,
+    },
+    /// Adds one extra port, or updates it if the port is already listed.
+    AddServerPort {
+        instance_id: String,
+        port: u16,
+        protocol: ExtraPortProtocol,
+        #[serde(default)]
+        label: String,
+    },
+    /// Removes one extra port.
+    RemoveServerPort {
+        instance_id: String,
+        port: u16,
+    },
     /// Saves the address shown with a copy button for a server; empty clears it.
     SetServerAddress {
         instance_id: String,

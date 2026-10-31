@@ -426,6 +426,10 @@ pub fn router(state: ApiState, web_root: PathBuf) -> Result<Router, StaticRootEr
         .route("/servers/{instance_id}/deploy", post(deploy_server_changes))
         .route("/servers/{instance_id}/address", put(set_server_address))
         .route(
+            "/servers/{instance_id}/startup-flags",
+            put(set_server_startup_flags),
+        )
+        .route(
             "/servers/{instance_id}/appearance",
             get(server_appearance)
                 .put(set_server_appearance)
@@ -3318,6 +3322,31 @@ async fn set_server_address(
         BrokerRequest::SetServerAddress {
             instance_id,
             address: body.address,
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartupFlagsBody {
+    flags: Vec<String>,
+}
+
+async fn set_server_startup_flags(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    RoutePath(instance_id): RoutePath<String>,
+    body: Result<Json<StartupFlagsBody>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::validate_post_headers(&headers)?;
+    auth::require_capability(&state, &headers, "games.manage").await?;
+    let Json(body) = body.map_err(auth::map_json_rejection)?;
+    broker_json(
+        &state,
+        BrokerRequest::SetCustomJvmFlags {
+            instance_id,
+            flags: body.flags,
         },
     )
     .await

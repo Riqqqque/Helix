@@ -27,6 +27,7 @@ artifacts, accessibility and mobile review, and broad game-version matrices.
 
 | Release | Highlights |
 | --- | --- |
+| 1.12.0 | Custom Java flags and single add or remove port operations through the API |
 | 1.11.2 | Stopping a Minecraft server that is still starting works |
 | 1.11.1 | Every Fabric loader a pack pins installs, Forge modpacks before 1.17, NeoForge 1.20.1 |
 | 1.11.0 | Your own copyable address per server, colored console, typed memory sizes, containers sized for many players, Minecraft up to 64 GiB |

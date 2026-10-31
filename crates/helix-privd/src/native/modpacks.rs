@@ -535,6 +535,7 @@ impl NativeManager {
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
+                custom_jvm_flags: Vec::new(),
                 modpack: Some(installed_modpack),
                 extra_ports: Vec::new(),
             };
@@ -877,6 +878,7 @@ impl NativeManager {
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
+                custom_jvm_flags: Vec::new(),
                 modpack: Some(installed_modpack),
                 extra_ports: Vec::new(),
             };
@@ -3624,6 +3626,7 @@ mod tests {
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
+            custom_jvm_flags: Vec::new(),
             modpack: Some(installed),
             extra_ports: Vec::new(),
         };

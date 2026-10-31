@@ -181,6 +181,9 @@ struct InstanceManifest {
     /// shown and copied; Helix does not resolve or configure it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     custom_address: Option<String>,
+    /// Extra Java flags for Minecraft, added after Helix's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    custom_jvm_flags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     modpack: Option<InstalledModpack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1864,6 +1867,7 @@ impl NativeManager {
             "ready": detail_status == "online",
             "busy_with": self.busy_with(&manifest.id),
         "custom_address": manifest.custom_address,
+        "custom_jvm_flags": manifest.custom_jvm_flags,
         "pending_changes": self.pending_path(&manifest.id).ok().and_then(|path| self.api_files.pending_changes(&path).ok()).map_or(0, |changes| changes.len()),
             "players_online": status.as_ref().map_or(0, |value| value.players_online),
             "max_players": status.as_ref().map_or(u64::from(manifest.max_players), |value| value.max_players),
@@ -3947,6 +3951,7 @@ impl NativeManager {
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
+                custom_jvm_flags: Vec::new(),
                 modpack: None,
                 extra_ports: kept_extra_ports.clone(),
             };
@@ -4120,6 +4125,7 @@ impl NativeManager {
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
+                custom_jvm_flags: Vec::new(),
                 modpack: None,
                 extra_ports: Vec::new(),
             };
@@ -4295,6 +4301,7 @@ impl NativeManager {
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
+                custom_jvm_flags: Vec::new(),
                 modpack: None,
                 extra_ports: Vec::new(),
             };
@@ -4443,6 +4450,7 @@ impl NativeManager {
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
+                custom_jvm_flags: Vec::new(),
                 modpack: None,
                 extra_ports: Vec::new(),
             };
@@ -4588,6 +4596,7 @@ impl NativeManager {
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
+                custom_jvm_flags: Vec::new(),
                 modpack: None,
                 extra_ports: Vec::new(),
             };
@@ -4748,6 +4757,7 @@ impl NativeManager {
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
+                custom_jvm_flags: Vec::new(),
                 modpack: None,
                 extra_ports: Vec::new(),
             };
@@ -6405,7 +6415,14 @@ impl NativeManager {
             xms,
             xmx,
         ];
-        args.extend(minecraft_jvm_flags(manifest.memory_mb));
+        if let Some(entrypoint) = args.iter().position(|arg| arg == "--entrypoint") {
+            args.insert(entrypoint, custom_flags_label(&manifest.custom_jvm_flags));
+            args.insert(entrypoint, "--label".to_owned());
+        }
+        args.extend(merged_jvm_flags(
+            manifest.memory_mb,
+            &manifest.custom_jvm_flags,
+        ));
         if manifest.is_pumpkin() {
             let unused_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.game_port);
             if let Some(index) = args.iter().position(|arg| arg == &unused_udp) {
@@ -7801,6 +7818,49 @@ impl NativeManager {
         Ok(self.instance_root.join(id))
     }
 
+    /// Saves extra Java flags for a Minecraft server. They apply on its next start
+    /// or restart, so saving never interrupts players.
+    pub fn set_custom_jvm_flags(&self, id: &str, flags: Vec<String>) -> Result<Value, String> {
+        let flags = validate_custom_jvm_flags(&flags)?;
+        let mut manifest = self.load_manifest(native_id(id))?;
+        if !manifest.is_minecraft() || manifest.is_pumpkin() {
+            return Err("custom Java flags are available for Java Minecraft servers".to_owned());
+        }
+        let _operation = self.begin_instance_operation(&manifest.id, "startup flag update")?;
+        let changed = manifest.custom_jvm_flags != flags;
+        manifest.custom_jvm_flags = flags;
+        write_manifest(&self.manifest_path(&manifest.id)?, &manifest)?;
+        Ok(json!({
+            "instance_id": format!("helix:{}", manifest.id),
+            "custom_jvm_flags": manifest.custom_jvm_flags,
+            "changed": changed,
+            "applies": "on the next start or restart"
+        }))
+    }
+
+    /// Adds one extra port, or updates its protocol and label if already listed.
+    pub fn add_extra_port(&self, id: &str, port: ExtraPortSpec) -> Result<Value, String> {
+        let _edit = extra_port_edits();
+        let mut ports = self.load_manifest(native_id(id))?.extra_ports;
+        ports.retain(|entry| entry.port != port.port);
+        ports.push(port);
+        self.set_extra_ports(id, ports)
+    }
+
+    /// Removes one extra port.
+    pub fn remove_extra_port(&self, id: &str, port: u16) -> Result<Value, String> {
+        let _edit = extra_port_edits();
+        let mut ports = self.load_manifest(native_id(id))?.extra_ports;
+        let before = ports.len();
+        ports.retain(|entry| entry.port != port);
+        if ports.len() == before {
+            return Err(format!(
+                "port {port} is not one of this server's extra ports"
+            ));
+        }
+        self.set_extra_ports(id, ports)
+    }
+
     /// Saves the address shown with a copy button on the server page.
     pub fn set_custom_address(&self, id: &str, address: Option<&str>) -> Result<Value, String> {
         let address = validate_custom_address(address.unwrap_or(""))?;
@@ -7827,13 +7887,16 @@ impl NativeManager {
                 [
                     "inspect",
                     "--format",
-                    "{{index .Config.Labels \"io.helix.runtime-profile\"}}",
+                    "{{index .Config.Labels \"io.helix.runtime-profile\"}}|{{index .Config.Labels \"io.helix.custom-flags\"}}",
                     name,
                 ],
                 20,
             )
             .unwrap_or_default();
-        if profile.trim() == RUNTIME_PROFILE {
+        let (profile, flags) = profile.trim().split_once('|').unwrap_or(("", ""));
+        let wanted_flags = custom_flags_fingerprint(&manifest.custom_jvm_flags);
+        let flags = if flags == "<no value>" { "none" } else { flags };
+        if profile == RUNTIME_PROFILE && (!manifest.is_minecraft() || flags == wanted_flags) {
             return Ok(());
         }
         let previous = format!("{name}-previous");
@@ -10445,6 +10508,95 @@ fn minecraft_jvm_flags(heap_mb: u32) -> Vec<String> {
     flags.into_iter().map(str::to_owned).collect()
 }
 
+const MAX_CUSTOM_JVM_FLAGS: usize = 64;
+
+/// Flags Helix owns, or that would run commands or native code outside Java.
+const REFUSED_JVM_FLAGS: [&str; 13] = [
+    "-Xmx",
+    "-Xms",
+    "-XX:MaxHeapSize",
+    "-XX:InitialHeapSize",
+    "-jar",
+    "-cp",
+    "-classpath",
+    "--class-path",
+    "-XX:OnError",
+    "-XX:OnOutOfMemoryError",
+    "-XX:Flags",
+    "-agentpath",
+    "-agentlib",
+];
+
+fn validate_custom_jvm_flags(flags: &[String]) -> Result<Vec<String>, String> {
+    if flags.len() > MAX_CUSTOM_JVM_FLAGS {
+        return Err(format!("use at most {MAX_CUSTOM_JVM_FLAGS} custom flags"));
+    }
+    flags
+        .iter()
+        .map(|flag| {
+            let flag = flag.trim();
+            if !flag.starts_with('-')
+                || flag.len() > 512
+                || flag.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                return Err(format!(
+                    "\"{flag}\" is not a Java flag; send each flag as its own entry, starting with -"
+                ));
+            }
+            if let Some(refused) = REFUSED_JVM_FLAGS.iter().find(|name| flag.starts_with(**name)) {
+                return Err(format!(
+                    "{refused} cannot be set here; memory is set with the memory setting, and flags that launch other programs are not allowed"
+                ));
+            }
+            Ok(flag.to_owned())
+        })
+        .collect()
+}
+
+/// Helix's flags plus the owner's. A different garbage collector replaces the G1
+/// tuning, because Java refuses to start with two selected.
+fn merged_jvm_flags(heap_mb: u32, custom: &[String]) -> Vec<String> {
+    const COLLECTORS: [&str; 4] = [
+        "-XX:+UseZGC",
+        "-XX:+UseShenandoahGC",
+        "-XX:+UseParallelGC",
+        "-XX:+UseSerialGC",
+    ];
+    let other_collector = custom
+        .iter()
+        .any(|flag| COLLECTORS.contains(&flag.as_str()));
+    let mut flags = minecraft_jvm_flags(heap_mb);
+    if other_collector {
+        flags.retain(|flag| !flag.contains("G1"));
+    }
+    flags.extend(custom.iter().cloned());
+    flags
+}
+
+fn custom_flags_fingerprint(flags: &[String]) -> String {
+    if flags.is_empty() {
+        return "none".to_owned();
+    }
+    let digest = Sha256::digest(flags.join("\n").as_bytes());
+    digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn custom_flags_label(flags: &[String]) -> String {
+    format!("io.helix.custom-flags={}", custom_flags_fingerprint(flags))
+}
+
+/// Keeps two add or remove calls from overwriting each other's port list.
+fn extra_port_edits() -> std::sync::MutexGuard<'static, ()> {
+    static EDITS: Mutex<()> = Mutex::new(());
+    EDITS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// A plain host name or address with an optional port, as players would type it.
 fn validate_custom_address(value: &str) -> Result<Option<String>, String> {
     let value = value.trim();
@@ -12012,6 +12164,7 @@ mod tests {
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
+            custom_jvm_flags: Vec::new(),
             modpack: None,
             extra_ports: Vec::new(),
         };
@@ -13078,6 +13231,7 @@ mod tests {
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
+            custom_jvm_flags: Vec::new(),
             modpack: None,
             extra_ports: Vec::new(),
         };
@@ -13219,6 +13373,7 @@ mod tests {
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
+            custom_jvm_flags: Vec::new(),
             modpack: None,
             extra_ports: Vec::new(),
         };
@@ -13415,6 +13570,44 @@ mod tests {
     }
 
     #[test]
+    fn custom_jvm_flags_are_checked_and_merged() {
+        let flags = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| (*item).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            validate_custom_jvm_flags(&flags(&[" -Dfoo=bar ", "-XX:+UseZGC"])).unwrap(),
+            flags(&["-Dfoo=bar", "-XX:+UseZGC"])
+        );
+        for bad in [
+            "-Xmx8G",
+            "-jar",
+            "-XX:OnError=sh",
+            "-agentpath:/x",
+            "nogui",
+            "-Da b",
+        ] {
+            assert!(validate_custom_jvm_flags(&flags(&[bad])).is_err(), "{bad}");
+        }
+        assert!(validate_custom_jvm_flags(&vec!["-Da=b".to_owned(); 65]).is_err());
+
+        let merged = merged_jvm_flags(8_192, &flags(&["-Dfoo=bar"]));
+        assert!(merged.contains(&"-XX:+UseG1GC".to_owned()));
+        assert_eq!(merged.last().map(String::as_str), Some("-Dfoo=bar"));
+        let zgc = merged_jvm_flags(8_192, &flags(&["-XX:+UseZGC"]));
+        assert!(!zgc.iter().any(|flag| flag.contains("G1")));
+        assert!(zgc.contains(&"-XX:+UseZGC".to_owned()));
+
+        assert_eq!(custom_flags_fingerprint(&[]), "none");
+        assert_ne!(
+            custom_flags_fingerprint(&flags(&["-Da"])),
+            custom_flags_fingerprint(&flags(&["-Db"]))
+        );
+    }
+
+    #[test]
     fn custom_addresses_accept_hosts_and_ports_only() {
         assert_eq!(validate_custom_address("  ").unwrap(), None);
         assert_eq!(
@@ -13517,6 +13710,7 @@ mod tests {
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
+            custom_jvm_flags: Vec::new(),
             modpack: None,
             extra_ports: Vec::new(),
         };

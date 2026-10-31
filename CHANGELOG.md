@@ -4,6 +4,21 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.12.0 - 2026-10-30
+
+### Added
+
+- Custom Java flags for Minecraft servers through the API: the token operation
+  `set_custom_jvm_flags` and `PUT /servers/{id}/startup-flags`. Flags apply on the
+  next start or restart, come after Helix's own, and appear as `custom_jvm_flags`
+  in the server details. Choosing another garbage collector removes Helix's G1
+  tuning. Memory, classpath, and program-launching flags are refused.
+- `add_server_port` and `remove_server_port` token operations change one extra
+  port at a time.
+
+Both use the existing `settings` permission, so existing tokens that have it, or
+Full access, can use them right away.
+
 ## 1.11.2 - 2026-10-23
 
 ### Fixed

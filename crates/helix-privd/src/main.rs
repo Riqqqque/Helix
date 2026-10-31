@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 #[cfg(target_os = "linux")]
 mod amp;
 #[cfg(target_os = "linux")]
@@ -754,6 +755,27 @@ impl BrokerContext {
             } => self.native_manager(&instance_id).and_then(|native| {
                 native.set_backup_policy(&instance_id, keep_count, keep_days, trash_days)
             }),
+            BrokerRequest::SetCustomJvmFlags { instance_id, flags } => self
+                .native_manager(&instance_id)
+                .and_then(|native| native.set_custom_jvm_flags(&instance_id, flags)),
+            BrokerRequest::AddServerPort {
+                instance_id,
+                port,
+                protocol,
+                label,
+            } => self.native_manager(&instance_id).and_then(|native| {
+                native.add_extra_port(
+                    &instance_id,
+                    helix_privd::ExtraPortSpec {
+                        port,
+                        protocol,
+                        label,
+                    },
+                )
+            }),
+            BrokerRequest::RemoveServerPort { instance_id, port } => self
+                .native_manager(&instance_id)
+                .and_then(|native| native.remove_extra_port(&instance_id, port)),
             BrokerRequest::SetServerAddress {
                 instance_id,
                 address,

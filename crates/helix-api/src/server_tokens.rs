@@ -409,7 +409,10 @@ fn scope(request: &BrokerRequest) -> Option<(&str, &'static str)> {
         | SetNativeExtraPorts { instance_id, .. }
         | SetNativeStartOnBoot { instance_id, .. }
         | SetNativeBrowserListing { instance_id, .. }
-        | SetServerAddress { instance_id, .. } => (instance_id, "settings"),
+        | SetServerAddress { instance_id, .. }
+        | SetCustomJvmFlags { instance_id, .. }
+        | AddServerPort { instance_id, .. }
+        | RemoveServerPort { instance_id, .. } => (instance_id, "settings"),
         ChangeNativeRuntime { instance_id, .. } => (instance_id, "update"),
         ServerMarketplaceSearch { instance_id, .. }
         | ServerMarketplaceProject { instance_id, .. } => (instance_id, "view"),

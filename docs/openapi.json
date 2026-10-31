@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Helix server integration API",
-    "version": "1.11.2",
+    "version": "1.12.0",
     "description": "Private-LAN server management API. Session cookie AND CSRF proof are required together; mutations and file commands require exact Origin. Account capabilities are not per-server credentials. All server routes are listed; broker response objects are not yet all fully typed. Consult per-server capabilities before acting. Do not automatically replay mutations or treat a job ID as completion."
   },
   "servers": [
@@ -570,7 +570,10 @@
                       "trash_native_server",
                       "server_transfer_preflight",
                       "transfer_server_content",
-                      "job_status"
+                      "job_status",
+                      "set_custom_jvm_flags",
+                      "add_server_port",
+                      "remove_server_port"
                     ]
                   },
                   "instance_id": {
@@ -5623,6 +5626,63 @@
                       "null"
                     ],
                     "maxLength": 255
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/servers/{instance_id}/startup-flags": {
+      "parameters": [
+        {
+          "name": "instance_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "putServersInstanceIdStartupFlags",
+        "tags": [
+          "Servers"
+        ],
+        "summary": "Save extra Java flags for a Minecraft server; applies on the next start or restart",
+        "x-helix-capability": "games.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "flags"
+                ],
+                "properties": {
+                  "flags": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
                   }
                 }
               }

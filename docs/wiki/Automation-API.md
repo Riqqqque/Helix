@@ -151,8 +151,31 @@ audit log never stores the command text.
 
 Tokens can manage every port a server uses: the game port through
 `update_server_settings` (`game_port`), extra ports for voice chat, maps, and
-Bedrock players through `set_native_extra_ports`, and whether the game port is
-open to the internet through `set_server_network_exposure`.
+Bedrock players through `add_server_port`, `remove_server_port`, or
+`set_native_extra_ports`, and whether the game port is open to the internet
+through `set_server_network_exposure`. `server_detail` lists the current ports in
+`game_port` and `extra_ports`.
+
+Changing a port rebuilds the container, because Docker fixes ports when a
+container is created. A running server restarts right away, so players are
+disconnected briefly.
+
+`set_custom_jvm_flags` adds your own Java flags to a Minecraft server. They are
+saved at once and take effect on the next start or restart, so nothing interrupts
+players until you choose. Check `custom_jvm_flags` in `server_detail` to see what
+is saved. Send each flag as its own list entry; an empty list clears them. For
+example, to switch a server to ZGC:
+
+```json
+{"operation": "set_custom_jvm_flags", "instance_id": "helix:EXACT-UUID", "flags": ["-XX:+UseZGC", "-XX:+ZGenerational"]}
+```
+
+Your flags come after Helix's, so they win when both set the same option. Choosing
+another garbage collector removes Helix's G1 tuning automatically. Memory flags
+(`-Xmx`, `-Xms`), `-jar`, classpath flags, and flags that launch other programs
+(`-XX:OnError`, `-XX:OnOutOfMemoryError`, `-agentlib`, `-agentpath`) are refused.
+If Java rejects a flag, the restart fails and shows Java's message; clear or fix
+the flag and start the server again.
 
 | Operation | Permission | Fields | Notes |
 | --- | --- | --- | --- |
@@ -161,6 +184,9 @@ open to the internet through `set_server_network_exposure`.
 | `set_native_extra_ports` | `settings` | `ports`: up to 16 of `{port, protocol, label}`. `port` is 1024 or higher and listed once; `protocol` is `tcp`, `udp` or `both`; `label` is optional, up to 40 characters | Extra host ports published straight to the container, for voice chat, maps and web panels |
 | `set_native_start_on_boot` | `settings` | `enabled` (boolean) | Sets the container restart policy. Does not start or stop the server now |
 | `set_native_browser_listing` | `settings` | `list_on_browser` (boolean) | V Rising server-list visibility. Reports `restart_required` when running |
+| `add_server_port` | `settings` | `port` (1024 or higher), `protocol` (`tcp`, `udp` or `both`), optional `label` | Adds one extra port, or updates its protocol and label if it is already listed. Refused if another server or program uses it. Rebuilds the container |
+| `remove_server_port` | `settings` | `port` | Removes one extra port. Rebuilds the container |
+| `set_custom_jvm_flags` | `settings` | `flags`: up to 64 strings, up to 512 characters each | Java Minecraft only. Applies on the next start or restart |
 | `set_server_address` | `settings` | `address` (string up to 255 characters, or null/empty to clear) | Saves your own address for players, such as `play.example.com:25565`. Letters, digits, `.`, `-`, `_`, `:`, `[` and `]` only; no protocol. Shown with a copy button and returned as `custom_address` in `server_detail` |
 | `set_server_network_exposure` | `network` | `enabled` (boolean) | Adds or removes Helix-owned host firewall rules for the game port. Never changes your router |
 | `change_native_runtime` | `update` | `version` (string, or null to repair the current version), `expected_version`, `expected_build`, `confirmation_name` (the exact server name) | Published Minecraft software only. A job |

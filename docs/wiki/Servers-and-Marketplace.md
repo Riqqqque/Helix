@@ -269,6 +269,13 @@ Allocating more than the machine has works only while the servers are not all
 busy at once. When they are, Linux stops one of them to free memory. See
 [Game Hosting and Capacity](https://github.com/Riqqqque/Helix/wiki/Game-Hosting-and-Capacity#memory).
 
+### Custom Java flags
+
+Java Minecraft servers can run with your own Java flags, set through the API with
+`set_custom_jvm_flags`. They apply on the next start or restart and come after
+Helix's flags. See the
+[Automation API](https://github.com/Riqqqque/Helix/wiki/Automation-API#resources-and-ports).
+
 ### Start after the host boots
 
 **Start after the host boots** is on by default when you create a server. On, the
