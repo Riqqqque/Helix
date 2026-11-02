@@ -755,6 +755,9 @@ impl BrokerContext {
             } => self.native_manager(&instance_id).and_then(|native| {
                 native.set_backup_policy(&instance_id, keep_count, keep_days, trash_days)
             }),
+            BrokerRequest::PlayerAnalytics { instance_id, range } => self
+                .native_manager(&instance_id)
+                .and_then(|native| native.player_analytics(&instance_id, &range)),
             BrokerRequest::SetCustomJvmFlags { instance_id, flags } => self
                 .native_manager(&instance_id)
                 .and_then(|native| native.set_custom_jvm_flags(&instance_id, flags)),
@@ -3955,6 +3958,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         jobs_path,
     });
 
+    if let Some(native) = context.native.clone() {
+        // One player-count sample a minute, on the minute.
+        thread::spawn(move || {
+            loop {
+                let wait = 60 - (now_unix_ms() / 1_000) % 60;
+                thread::sleep(Duration::from_secs(wait));
+                native.sample_player_counts();
+            }
+        });
+    }
     if let Some(native) = context.native.clone() {
         // Empty expired backup trash shortly after startup, then hourly.
         thread::spawn(move || {

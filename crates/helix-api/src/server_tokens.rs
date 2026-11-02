@@ -370,9 +370,9 @@ fn scope(request: &BrokerRequest) -> Option<(&str, &'static str)> {
             },
         ),
         ServerCapabilities { instance_id } | ServerDetail { instance_id } => (instance_id, "view"),
-        ServerLogs { instance_id, .. } | ServerLogHistory { instance_id, .. } => {
-            (instance_id, "logs")
-        }
+        ServerLogs { instance_id, .. }
+        | ServerLogHistory { instance_id, .. }
+        | PlayerAnalytics { instance_id, .. } => (instance_id, "logs"),
         ServerFiles {
             instance_id,
             request,

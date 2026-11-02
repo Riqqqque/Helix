@@ -49,7 +49,7 @@ Permissions apply to every server on the token. You cannot give one server
 | --- | --- | --- |
 | `all` | Full access | Everything below on the token's servers, including permissions added in later Helix versions. Never host controls. |
 | `view` | View | Read status, details and capabilities; search the marketplace and read project details |
-| `logs` | Logs | Read recent console output and paged log history |
+| `logs` | Logs | Read recent console output, paged log history, and player analytics |
 | `files.read` | Read files | List, stat, read and download server files; list staged changes |
 | `files.write` | Write files | Create, write, make folders, move, trash, upload (every upload step), discard staged changes; install marketplace plugins and mods |
 | `start` | Start | Start the server |

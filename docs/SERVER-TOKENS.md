@@ -45,7 +45,7 @@ support is unchanged; imported managers retain their actual adapter limits.
 | --- | --- |
 | `all` (Full access) | Every permission below, including ones added later, on the token's servers |
 | `view` | `server_capabilities`, `server_detail`, `server_marketplace_search`, `server_marketplace_project` |
-| `logs` | `server_logs`, `server_log_history` |
+| `logs` | `server_logs`, `server_log_history`, `player_analytics` |
 | `files.read` | `server_files`: list, stat, read, download, pending_list |
 | `files.write` | `server_files`: create, write, mkdir, move, trash, all upload steps, pending_discard; `install_server_marketplace_content` |
 | `start`, `stop`, `restart`, `kill` | Matching `server_action` only; `restart` also allows `deploy_pending_changes` |

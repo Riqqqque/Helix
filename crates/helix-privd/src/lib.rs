@@ -305,6 +305,11 @@ pub enum BrokerRequest {
         instance_id: String,
         days: u16,
     },
+    /// Player counts, sessions, and busy times for one server.
+    PlayerAnalytics {
+        instance_id: String,
+        range: String,
+    },
     /// Saves extra Java flags for a Minecraft server; an empty list clears them.
     SetCustomJvmFlags {
         instance_id: String,

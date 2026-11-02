@@ -4,6 +4,22 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.13.0 - 2026-11-02
+
+### Added
+
+- A **Players** tab for Minecraft servers: players online now, the most at once,
+  average online, different and new players, hours played, and uptime, with
+  comparisons to the previous period; a timeline that shows downtime as downtime; a
+  day-and-hour view of busy times in your local time; and a table of who played.
+- Helix counts players once a minute on the host, whether or not the dashboard is
+  open, using the same status ping a Minecraft client uses. Names and session times
+  come from the server's own join and leave messages, which chat cannot fake, and
+  sessions without a leave message end when the count reaches zero or the server
+  stops. Data is kept for 24 months.
+- `GET /servers/{id}/player-analytics` and the token operation `player_analytics`,
+  which uses the existing `logs` permission.
+
 ## 1.12.0 - 2026-10-30
 
 ### Added

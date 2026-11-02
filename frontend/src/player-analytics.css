@@ -1,0 +1,305 @@
+.player-analytics {
+  --player-mark: color-mix(in srgb, var(--accent) 68%, var(--text));
+}
+.player-analytics__body {
+  display: grid;
+  gap: 14px;
+  transition: opacity 0.15s ease;
+}
+.player-analytics__body.is-refreshing {
+  opacity: 0.72;
+}
+.player-ranges {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.player-ranges button {
+  min-width: 44px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+.player-ranges button:last-child {
+  border-right: 0;
+}
+.player-ranges button:hover {
+  color: var(--text);
+}
+.player-ranges button.is-active {
+  background: var(--surface-raised);
+  color: var(--text);
+  font-weight: 700;
+}
+.player-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--line);
+  overflow: hidden;
+}
+.player-stat {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  padding: 13px 15px;
+  background: var(--surface);
+}
+.player-stat span {
+  color: var(--muted);
+  font-size: 10px;
+}
+.player-stat strong {
+  overflow: hidden;
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.player-stat small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.player-stat__change {
+  color: var(--text) !important;
+}
+.player-insight,
+.player-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 11px;
+}
+.player-note {
+  color: var(--muted);
+  font-size: 10px;
+}
+.player-card {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  padding: 14px 15px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.player-card header h3 {
+  margin: 0;
+  font-size: 12px;
+}
+.player-card header p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.player-card__empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.player-timeline {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+}
+.player-timeline svg {
+  display: block;
+  max-width: 100%;
+  touch-action: pan-y;
+}
+.player-timeline svg:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.player-timeline__grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.player-timeline__axis {
+  fill: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.player-timeline__area {
+  fill: var(--player-mark);
+  opacity: 0.16;
+}
+.player-timeline__line {
+  fill: none;
+  stroke: var(--player-mark);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.player-timeline__hatch {
+  fill: var(--muted);
+  opacity: 0.28;
+}
+.player-timeline__cursor {
+  stroke: var(--text);
+  stroke-width: 1;
+  opacity: 0.5;
+}
+.player-timeline__tip {
+  position: absolute;
+  top: 6px;
+  width: 178px;
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  pointer-events: none;
+}
+.player-timeline__tip strong {
+  font-size: 13px;
+}
+.player-timeline__tip small {
+  color: var(--muted);
+  font-size: 9px;
+}
+.player-data-table summary {
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+.player-data-table[open] .player-table-frame {
+  max-height: 280px;
+  margin-top: 8px;
+  overflow: auto;
+}
+.player-heatmap {
+  display: grid;
+  grid-template-columns: 34px repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  min-width: 0;
+}
+.player-heatmap__hour,
+.player-heatmap__day {
+  color: var(--muted);
+  font-size: 9px;
+  white-space: nowrap;
+}
+.player-heatmap__hour {
+  overflow: visible;
+}
+.player-heatmap__day {
+  align-self: center;
+}
+.player-heatmap__cell {
+  display: block;
+  min-height: 18px;
+  border-radius: 3px;
+  background: var(--surface-raised);
+}
+.player-heatmap .player-heatmap__cell:hover {
+  outline: 1px solid var(--text);
+}
+.player-heatmap__cell--1 {
+  background: color-mix(in srgb, var(--player-mark) 22%, var(--surface));
+}
+.player-heatmap__cell--2 {
+  background: color-mix(in srgb, var(--player-mark) 45%, var(--surface));
+}
+.player-heatmap__cell--3 {
+  background: color-mix(in srgb, var(--player-mark) 70%, var(--surface));
+}
+.player-heatmap__cell--4 {
+  background: var(--player-mark);
+}
+.player-heatmap__footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.player-heatmap__legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.player-heatmap__legend i {
+  width: 14px;
+  min-height: 12px;
+}
+.player-table-frame {
+  min-width: 0;
+  overflow-x: auto;
+}
+.player-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.player-table th,
+.player-table td {
+  padding: 7px 10px 7px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+.player-table thead th {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 500;
+}
+.player-table tbody th {
+  font-weight: 600;
+}
+.player-table tbody tr:last-child th,
+.player-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.player-table__online {
+  margin-left: 7px;
+  color: var(--good);
+  font-size: 9px;
+  font-weight: 500;
+}
+.player-table__time {
+  display: inline-block;
+  min-width: 58px;
+}
+.player-table__meter {
+  display: inline-block;
+  width: 90px;
+  height: 4px;
+  margin-left: 8px;
+  border-radius: 2px;
+  background: var(--surface-raised);
+  vertical-align: middle;
+}
+.player-table__meter i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--player-mark);
+}
+@media (max-width: 720px) {
+  .player-analytics .tool-head {
+    flex-wrap: wrap;
+  }
+  .player-heatmap__cell {
+    min-height: 14px;
+  }
+}

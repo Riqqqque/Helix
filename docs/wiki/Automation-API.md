@@ -135,6 +135,23 @@ support `kill`.
 | `stopped` | Any other running server, or a Minecraft server whose console did not answer. Helix stops it, backs up, and starts it again |
 | `offline` | The server was already stopped |
 
+### Player analytics
+
+`player_analytics` (permission `logs`) takes `instance_id` and `range` (`24h`, `7d`,
+`30d`, `90d`, or `1y`) and returns the numbers behind the **Players** tab. It needs
+the `logs` permission because the answer includes player names.
+
+| Field | Meaning |
+| --- | --- |
+| `supported` | `false` for games that do not report players; the other fields are then absent |
+| `now` | `online`, `players`, `max_players`, and `names` right now |
+| `summary` | `peak`, `peak_at_unix_ms`, `average`, `player_hours`, `unique_players`, `new_players`, `sessions`, `average_session_seconds`, `uptime_percent` |
+| `previous` | The same summary for the period before, or null when history is too short |
+| `series` | One entry per `bucket_seconds`: `t`, `peak`, `average`, `online_minutes`, `down_minutes`. `peak` is null when the server was offline or not measured |
+| `heatmap` | Hourly `t`, `average`, `peak` for the last 28 days, for hours when the server was up |
+| `players` | Up to 100 players by time played: `name`, `online`, `sessions`, `playtime_seconds`, `last_seen_unix_ms`, `first_seen_unix_ms` |
+| `tracking_since_unix_ms`, `coverage_percent` | When counting began, and how much of the period was measured |
+
 ### Console and settings
 
 | Operation | Permission | Fields | Notes |

@@ -59,6 +59,8 @@ first and restores it automatically if the server does not come back.
   Story, each with its own ports, settings, and backups.
 - **Console, logs, files, settings, and performance** for every server, with
   console history that survives browser closes and restarts.
+- **Player analytics** for Minecraft: who played, how long, peak and average
+  players, and when your server is busiest, measured every minute on the host.
 - **Server software updates** in three plain choices — update build, change
   version, or repair files — each behind a full backup with automatic rollback.
 - **Ports that match the game.** Extra ports for voice chat, web maps, or
@@ -269,7 +271,7 @@ Useful starting points:
 
 ## License
 
-Helix is versioned as `1.12.0` and licensed under the
+Helix is versioned as `1.13.0` and licensed under the
 [GNU Affero General Public License v3.0 or later](LICENSE).
 
 Public source availability does not mean production support, stable

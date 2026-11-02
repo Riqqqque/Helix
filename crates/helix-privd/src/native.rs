@@ -35,6 +35,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod analytics;
 mod dont_starve_together;
 mod factorio;
 pub(crate) mod game_def;
@@ -407,6 +408,8 @@ struct ConsoleArchiverConfig {
     docker_binary: PathBuf,
     docker_cli_home: PathBuf,
     archive_root: PathBuf,
+    /// Where join and leave lines are recorded; None for games without analytics.
+    analytics_root: Option<PathBuf>,
     stop: Arc<AtomicBool>,
 }
 
@@ -2454,6 +2457,10 @@ impl NativeManager {
             docker_binary: self.docker_binary.clone(),
             docker_cli_home: prepare_docker_cli_home(&self.state_root)?,
             archive_root,
+            analytics_root: manifest
+                .is_minecraft()
+                .then(|| self.analytics_path(&manifest.id))
+                .transpose()?,
             stop,
         };
         let worker_archive = Arc::clone(&archive);
@@ -8851,13 +8858,21 @@ fn console_archiver_loop(config: ConsoleArchiverConfig, archive: Arc<Mutex<Conso
         let stderr_worker = child.stderr.take().map(|stderr| {
             let archive = Arc::clone(&archive);
             let duplicate = Arc::clone(&duplicate);
+            let analytics_root = config.analytics_root.clone();
             thread::Builder::new()
                 .name("console-stderr".to_owned())
                 .stack_size(128 * 1024)
-                .spawn(move || archive_console_stream(stderr, &archive, &duplicate))
+                .spawn(move || {
+                    archive_console_stream(stderr, &archive, &duplicate, analytics_root.as_deref())
+                })
         });
         if let Some(stdout) = child.stdout.take() {
-            archive_console_stream(stdout, &archive, &duplicate);
+            archive_console_stream(
+                stdout,
+                &archive,
+                &duplicate,
+                config.analytics_root.as_deref(),
+            );
         }
         let _ = child.wait();
         if let Some(Ok(worker)) = stderr_worker {
@@ -8887,6 +8902,7 @@ fn archive_console_stream(
     input: impl std::io::Read,
     archive: &Arc<Mutex<ConsoleArchiveWriter>>,
     duplicate: &Arc<Mutex<Option<String>>>,
+    analytics_root: Option<&Path>,
 ) {
     let mut reader = BufReader::new(input);
     let mut buffer = Vec::new();
@@ -8921,6 +8937,11 @@ fn archive_console_stream(
         }
         if is_rcon_session_noise(&line) {
             continue;
+        }
+        if let Some(root) = analytics_root
+            && let Some(event) = analytics::parse_player_event(&line)
+        {
+            analytics::record_player_event(root, &event);
         }
         if let Ok(mut archive) = archive.lock()
             && let Err(error) = archive.append(&line)

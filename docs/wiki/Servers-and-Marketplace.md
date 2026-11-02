@@ -149,6 +149,34 @@ Above the tabs the page can show:
 - The modpack update banner for modpack servers.
 - **Sign in to Hytale** while a Hytale server waits for a sign-in.
 
+### Players
+
+Minecraft servers have a **Players** tab that shows who plays and when. Pick a
+range from 24 hours to a year; every number below follows it.
+
+- **Headline numbers:** players online now, the most at once, the average while the
+  server was up, how many different players joined (and how many were new), total
+  hours played, and uptime. Each compares with the period before it once there is
+  enough history.
+- **Players online:** the count over time. Striped areas mean the server was
+  offline, and blank areas were not measured, so downtime is never shown as zero
+  players. Open **Show these numbers as a table** for the exact values.
+- **When players are on:** the average for each day and hour over the last four
+  weeks, in your local time, with the busiest time spelled out in words.
+- **Who played:** each player's time played, sessions, and when they were last and
+  first seen.
+
+Helix measures this on the host, once a minute, whether or not the dashboard is
+open. The count comes from the same status ping a Minecraft client uses. Names and
+session times come from the server's own join and leave messages, so chat cannot
+fake them, and a session whose leave message never appeared (after a crash, for
+example) ends when the count reaches zero or the server stops.
+
+Counting starts when you install 1.13.0; earlier history is not filled in. Data is
+kept for 24 months in Helix's state folder. Other games do not report players to
+Helix yet. A server with `hide-online-players` turned on reports zero, so the count
+will show zero even when people are playing.
+
 ### Console
 
 The console opens at the newest output and follows it until you scroll away. The

@@ -120,6 +120,7 @@ import {
 import { useJobPolling, type JobPollingController } from "./job-polling";
 import { ConsoleText, isHelixStatusCheckLine } from "./console-format";
 import { MemoryInput } from "./memory-input";
+import { PlayerAnalyticsPanel } from "./player-analytics";
 import {
   getNetworkInventory,
   type GamePortMapping,
@@ -2703,6 +2704,7 @@ type NativeServerTab =
   | "files"
   | "backups"
   | "logs"
+  | "players"
   | "performance"
   | "marketplace"
   | "advanced";
@@ -2718,6 +2720,7 @@ const nativeServerTabs: ReadonlyArray<{
   { id: "files", label: "Files", icon: "folder" },
   { id: "backups", label: "Backups", icon: "backup" },
   { id: "logs", label: "Logs", icon: "logs" },
+  { id: "players", label: "Players", icon: "user" },
   { id: "performance", label: "Performance", icon: "performance" },
   { id: "marketplace", label: "Marketplace", icon: "search" },
   { id: "advanced", label: "Advanced", icon: "advanced" },
@@ -5431,6 +5434,14 @@ function NativeServerPage({
 }) {
   const [tab, setTab] = useState<NativeServerTab>("overview");
   const [detail, setDetail] = useState<NativeServerDetail | null>(null);
+  const playerSessionError = useCallback(
+    (requestError: unknown): boolean => {
+      if (!isSessionError(requestError)) return false;
+      onSessionExpired();
+      return true;
+    },
+    [onSessionExpired],
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<ServerAction | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
@@ -5844,6 +5855,7 @@ function NativeServerPage({
         {nativeServerTabs
           .filter((item) => {
             if (item.id === "overview" || (detail.kind === "valheim" && item.id === "console")) return true;
+            if (item.id === "players") return detail.kind === "minecraft";
             if (item.id === "marketplace") return detail.kind === "valheim" || supportsMarketplaceSoftware(detail.software);
             if (item.id === "settings") return detail.kind === "valheim" || (detail.settings !== null && detail.capabilities.includes("settings"));
             return detail.capabilities.includes(item.id);
@@ -6186,6 +6198,13 @@ function NativeServerPage({
           />
         )}
         {tab === "logs" && <LogsPanel detail={detail} csrfToken={csrfToken} />}
+        {tab === "players" && (
+          <PlayerAnalyticsPanel
+            serverId={detail.id}
+            csrfToken={csrfToken}
+            onSessionError={playerSessionError}
+          />
+        )}
         {tab === "performance" && <PerformancePanel detail={detail} />}
         {tab === "marketplace" &&
           supportsMarketplaceSoftware(detail.software) && (

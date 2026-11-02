@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Helix server integration API",
-    "version": "1.12.0",
+    "version": "1.13.0",
     "description": "Private-LAN server management API. Session cookie AND CSRF proof are required together; mutations and file commands require exact Origin. Account capabilities are not per-server credentials. All server routes are listed; broker response objects are not yet all fully typed. Consult per-server capabilities before acting. Do not automatically replay mutations or treat a job ID as completion."
   },
   "servers": [
@@ -573,7 +573,8 @@
                       "job_status",
                       "set_custom_jvm_flags",
                       "add_server_port",
-                      "remove_server_port"
+                      "remove_server_port",
+                      "player_analytics"
                     ]
                   },
                   "instance_id": {
@@ -5689,6 +5690,52 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/servers/{instance_id}/player-analytics": {
+      "parameters": [
+        {
+          "name": "instance_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getServersInstanceIdPlayerAnalytics",
+        "tags": [
+          "Servers"
+        ],
+        "summary": "Player counts, busy times, sessions, and players for a Minecraft server",
+        "x-helix-capability": "games.view",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d",
+                "90d",
+                "1y"
+              ],
+              "default": "7d"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "$ref": "#/components/responses/BrokerObject"

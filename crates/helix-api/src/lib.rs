@@ -426,6 +426,10 @@ pub fn router(state: ApiState, web_root: PathBuf) -> Result<Router, StaticRootEr
         .route("/servers/{instance_id}/deploy", post(deploy_server_changes))
         .route("/servers/{instance_id}/address", put(set_server_address))
         .route(
+            "/servers/{instance_id}/player-analytics",
+            get(server_player_analytics),
+        )
+        .route(
             "/servers/{instance_id}/startup-flags",
             put(set_server_startup_flags),
         )
@@ -3322,6 +3326,34 @@ async fn set_server_address(
         BrokerRequest::SetServerAddress {
             instance_id,
             address: body.address,
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayerAnalyticsQuery {
+    #[serde(default = "default_analytics_range")]
+    range: String,
+}
+
+fn default_analytics_range() -> String {
+    "7d".to_owned()
+}
+
+async fn server_player_analytics(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    RoutePath(instance_id): RoutePath<String>,
+    Query(query): Query<PlayerAnalyticsQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::require_capability(&state, &headers, "games.view").await?;
+    broker_json(
+        &state,
+        BrokerRequest::PlayerAnalytics {
+            instance_id,
+            range: query.range,
         },
     )
     .await
