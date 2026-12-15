@@ -77,7 +77,7 @@ test_root="$(mktemp -d /tmp/helix-package-test.XXXXXXXX)"
 probe_root=""
 
 cleanup() {
-  if [[ -n "${probe_root:-}" && "$probe_root" == /run/helix-package-probe.* && -d "$probe_root" && ! -L "$probe_root" ]]; then
+  if [[ -n "${probe_root:-}" && "$probe_root" == /usr/lib/helix-package-probe.* && -d "$probe_root" && ! -L "$probe_root" ]]; then
     find "$probe_root" -xdev -depth -delete
   fi
   if [[ -n "${test_root:-}" && "$test_root" == /tmp/helix-package-test.* && -d "$test_root" && ! -L "$test_root" ]]; then
@@ -356,8 +356,12 @@ systemctl is-enabled --quiet helixd.service || fail "service enablement was not 
 runuser -u helix -- env -i PATH=/usr/bin:/bin \
   /usr/bin/helixctl --config /etc/helix/helix.toml ready --timeout-seconds 20 >/dev/null
 
-probe_root="$(mktemp -d /run/helix-package-probe.XXXXXXXX)"
-[[ "$probe_root" == /run/helix-package-probe.* && -d "$probe_root" && ! -L "$probe_root" ]] ||
+# The final check runs a verified copy of the CLI after uninstall. Keep it
+# on the executable system volume, since /run may be mounted noexec.
+[[ -d /usr/lib && ! -L /usr/lib && "$(stat -c '%u:%g:%a' /usr/lib)" == "0:0:755" ]] ||
+  fail "the CLI probe requires a trusted /usr/lib directory"
+probe_root="$(mktemp -d /usr/lib/helix-package-probe.XXXXXXXX)"
+[[ "$probe_root" == /usr/lib/helix-package-probe.* && -d "$probe_root" && ! -L "$probe_root" ]] ||
   fail "could not create a safe preserved-state probe root"
 chmod 0755 -- "$probe_root"
 install -o root -g root -m 0755 -- "$bundle_dir/bin/helixctl" "$probe_root/helixctl"
