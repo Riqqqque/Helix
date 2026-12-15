@@ -5571,6 +5571,15 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "asset",
+          "in": "path",
+          "required": true,
+          "description": "Path to the file within the installed Strand, including any subdirectories.",
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "get": {
@@ -5581,12 +5590,13 @@
         "summary": "Serves a sandboxed UI file",
         "responses": {
           "200": {
-            "description": "JSON result"
+            "description": "File bytes with the asset media type"
           },
           "default": {
             "$ref": "#/components/responses/Problem"
           }
         },
+        "security": [{ "SessionCookie": [] }],
         "x-helix-capability": "system.view; session cookie, no CSRF"
       }
     },

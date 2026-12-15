@@ -27,6 +27,8 @@ release, not a public-internet support promise.
 
 ### Dashboard and maintenance
 
+- Fix first-time installation on hosts without a dashboard container.
+  Keep the existing downgrade guard when a newer version is installed.
 - Refresh the dashboard mark, mobile menus and connection status. Reduce
   repeated reads of Home drafts and repeated layout work.
 - Update the Rust toolchain to 1.100.1, the Node 24 build environment,

@@ -506,7 +506,8 @@ EOF
 refuse_downgrade() {
   local version="$1" installed
   have docker || return 0
-  installed="$(docker inspect -f '{{.Config.Image}}' "$PROJECT" 2>/dev/null | sed -n 's/^helix-dashboard:\([0-9][0-9.]*\)$/\1/p')"
+  # An empty list is normal on first install. Keep Docker errors fatal.
+  installed="$(docker container ls -a --filter "name=^/${PROJECT}$" --format '{{.Image}}' | sed -n 's/^helix-dashboard:\([0-9][0-9.]*\)$/\1/p')"
   [ -n "$installed" ] || return 0
   [ "$installed" = "$version" ] && return 0
   if [ "$(printf '%s\n%s\n' "$installed" "$version" | sort -V | tail -n 1)" = "$installed" ] && [ "$ALLOW_DOWNGRADE" -eq 0 ]; then
