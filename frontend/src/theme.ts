@@ -55,7 +55,7 @@ export function applyThemePreference(
   document.documentElement.dataset.themePreference = preference;
 
   const themeColor =
-    resolved === 'light' ? '#f4f7fb' : resolved === 'oled' ? '#000000' : '#090d16';
+    resolved === 'light' ? '#f4f6fc' : resolved === 'oled' ? '#000000' : '#0c0e17';
   document
     .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     ?.setAttribute('content', themeColor);

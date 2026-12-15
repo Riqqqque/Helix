@@ -16,6 +16,14 @@ Related pages:
 - [Game Hosting and Capacity](https://github.com/Riqqqque/Helix/wiki/Game-Hosting-and-Capacity): sizing memory, CPU, and disk.
 - [Finding and editing a Helix server](https://github.com/Riqqqque/Helix/blob/main/docs/SERVER-AUTOMATION.md): host paths and safe file replacement from SSH and scripts.
 
+## Reading a server card
+
+Select a server name or its chart to open the server. A live server’s CPU
+chart starts after two readings and shows up to 32 recent samples. Helix
+collects them while the list is open. Leaving the page clears the chart.
+Each chart scales to its own peak, so compare the percentages above the
+charts when checking which server is using more CPU.
+
 ## Supported games
 
 | Game | Software | Default port | Notes |

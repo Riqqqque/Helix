@@ -75,8 +75,74 @@ describe('Servers route', () => {
     const markup = render(<ServersPage data={data} csrfToken="csrf" canManageServers canManageBackups canManageNetwork onSessionExpired={() => undefined} />);
 
     expect(markup).toContain('New server');
-    expect(markup).toContain('Native game hosting');
-    expect(markup).toContain('external managers remain separate');
+    expect(markup).toContain('Game servers');
+    expect(markup).toContain('No servers yet');
+    expect(markup).toContain('Port pools');
+  });
+
+  it('links cards to the server and waits for real CPU readings before drawing a chart', () => {
+    const markup = render(
+      <ServersPage
+        data={{ ...data, servers: { data: [nativeServer], phase: 'ready', error: null } }}
+        csrfToken="csrf" canManageServers canManageBackups canManageNetwork onSessionExpired={() => undefined}
+      />,
+    );
+    expect(markup).toContain('1 online · 3 players connected');
+    expect(markup).toContain('href="#servers/server-1"');
+    expect(markup).toContain('/game-icons/minecraft.png');
+    expect(markup).toContain('3 / 20 players');
+    expect(markup).toContain('12%');
+    expect(markup).toContain('Collecting CPU samples');
+    expect(markup).not.toContain('CPU usage over the last');
+    expect(markup).toContain('More actions for Survival');
+    expect(markup).toContain('Change icon');
+    expect(markup).toContain('Update');
+  });
+
+  it('keeps a custom icon, omits unsupported updates and hides stale values for a stopped Calcite server', () => {
+    const stopped: ManagedServer = {
+      ...nativeServer, software: 'Calcite', version: '26.4', status: 'manager_stopped', panelRunning: false,
+      appearance: {
+        kind: 'custom', revision: 1, contentType: 'image/png', width: 64, height: 64, updatedAtUnixMs: 1,
+        imageUrl: '/api/v1/servers/server-1/appearance/image?revision=1',
+      },
+    };
+    const markup = render(
+      <ServersPage
+        data={{ ...data, servers: { data: [stopped], phase: 'ready', error: null } }}
+        csrfToken="csrf" canManageServers canManageBackups canManageNetwork onSessionExpired={() => undefined}
+      />,
+    );
+    expect(markup).toContain('/api/v1/servers/server-1/appearance/image?revision=1');
+    expect(markup).toContain('0 online · 0 players connected');
+    expect(markup).toContain('No live activity');
+    expect(markup).toContain('4 GiB limit');
+    expect(markup).toContain('Start');
+    expect(markup).toContain('Backup');
+    expect(markup).not.toContain('Update');
+    expect(markup).not.toContain('12%');
+    expect(markup).not.toContain('3 / 20 players');
+  });
+
+  it('labels unverified counts and keeps imported server actions permission-gated', () => {
+    const imported: ManagedServer = {
+      ...nativeServer, id: 'amp:valheim', kind: 'imported', software: 'Valheim',
+      manager: 'amp_import', executionBackend: 'external', playerCountVerified: false,
+    };
+    const markup = render(
+      <ServersPage
+        data={{ ...data, servers: { data: [imported], phase: 'stale', error: 'Refresh failed' } }}
+        csrfToken="csrf" canManageServers={false} canManageBackups={false} canManageNetwork={false}
+        onSessionExpired={() => undefined}
+      />,
+    );
+    expect(markup).toContain('1 online · Player count unavailable · Last known status');
+    expect(markup).toContain('Imported · AMP');
+    expect(markup).toContain('href="#servers/amp%3Avalheim"');
+    expect(markup).toContain('Requires games.manage permission');
+    expect(markup).not.toContain('3 / 20 players');
+    expect(markup).not.toContain('Kill');
+    expect(markup).not.toContain('Backup');
   });
 
   it('opens a native server from the URL fragment', () => {

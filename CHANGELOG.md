@@ -4,6 +4,22 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.15.0 - 2026-12-15
+
+### Prism dashboard
+
+- Open **Quick switch** in the top bar or press **Ctrl+K** (**Cmd+K** on
+  macOS) to find a visible page or game server by name.
+- Check CPU, memory, root disk usage and game server status at the top
+  of Home. Select **Add shortcut** to save a link without opening the
+  layout editor. Expand a note to give it more room.
+- Compare recent CPU activity and memory use on the Servers cards. Each
+  CPU chart collects samples while its server is live on the page.
+- Home, Servers, Storage and Host use the new responsive layout. The
+  Helix mark and name sit together at the center of the sidebar header.
+  Your saved layouts, notes, shortcuts, theme choices and custom server
+  icons carry over without a migration.
+
 ## 1.14.1 - 2026-12-14
 
 ### Fixed

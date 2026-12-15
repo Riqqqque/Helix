@@ -41,6 +41,9 @@ import {
   preloadHostUpdatesRoute,
   preloadNetworkOperationsRoute,
 } from './infrastructure-routes';
+import { Dialog } from './modal';
+import { serverDetailHash } from './server-hash';
+import { readHiddenImportedServers, readForgottenImportedServers } from './imported-server-visibility';
 import { dashboardSectionForHash, type DashboardSectionId } from './navigation';
 import type { NavArrangeApi } from './nav-arrange';
 import { preloadServersRoute, ServersRoute } from './servers-route';
@@ -269,8 +272,8 @@ function useDashboardData(
 function HelixBrand() {
   return (
     <div class="helix-brand" aria-label="Helix">
-      <img src="/favicon-32.png?v=114" width="32" height="32" alt="" />
-      <span>HELIX</span>
+      <img src="/helix-mark.svg" width="42" height="42" alt="" />
+      <span>Helix</span>
     </div>
   );
 }
@@ -313,7 +316,7 @@ function Sidebar({
     <aside class="sidebar">
       <HelixBrand />
       <nav class="sidebar-nav" aria-label="Dashboard">
-        <div class="sidebar-nav__head"><span>Pages</span><button type="button" class={arranging ? 'is-active' : ''} aria-pressed={arranging} onPointerEnter={loadArrange} onFocus={loadArrange} onClick={() => { loadArrange(); setArranging((value) => !value); }}><Icon name={arranging ? 'check' : 'edit'} size={13} /><span>{arranging ? 'Done' : 'Arrange'}</span></button></div>
+        <div class="sidebar-nav__head"><span>Workspace</span><button type="button" class={arranging ? 'is-active' : ''} aria-pressed={arranging} onPointerEnter={loadArrange} onFocus={loadArrange} onClick={() => { loadArrange(); setArranging((value) => !value); }}><Icon name={arranging ? 'check' : 'edit'} size={13} /><span>{arranging ? 'Done' : 'Arrange'}</span></button></div>
         <div class="sidebar-nav__primary">
           {visibleOrder.map((section) => {
             const item = navigation.find((entry) => entry.id === section)!;
@@ -526,7 +529,54 @@ function NotificationsMenu({
   );
 }
 
+export function switchResults(pages: readonly DashboardSectionId[], servers: readonly ManagedServer[], query: string) {
+  const results = [...pages, 'settings' as const].map((id) => {
+    const page = navigation.find((item) => item.id === id)!;
+    return { href: '#' + id, label: page.label, detail: page.description, icon: page.icon };
+  });
+  if (pages.includes('servers')) {
+    const excluded = new Set([...readHiddenImportedServers(), ...readForgottenImportedServers()]);
+    for (const server of servers) {
+      if (!excluded.has(server.id)) results.push({
+        href: serverDetailHash(server.id), label: server.name, detail: server.software, icon: 'servers',
+      });
+    }
+  }
+  const term = query.trim().toLowerCase();
+  return results.filter((item) => item.label.toLowerCase().includes(term) || item.detail.toLowerCase().includes(term))
+    .sort((a, b) => Number(b.label.toLowerCase().startsWith(term)) - Number(a.label.toLowerCase().startsWith(term)));
+}
+
+function QuickSwitch({ pages, servers, close }: {
+  pages: readonly DashboardSectionId[];
+  servers: readonly ManagedServer[];
+  close: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const results = switchResults(pages, servers, query);
+  return (
+    <Dialog title="Quick switch" onClose={close}>
+      <input class="switch-search" data-modal-autofocus type="search" placeholder="Find a page or server" aria-label="Find a page or server"
+        value={query} onInput={(event) => setQuery(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.isComposing && results[0]) {
+            event.preventDefault();
+            window.location.hash = results[0].href;
+            close();
+          }
+        }} />
+      <div class="switch-results">
+        {results.map((item) => <a key={item.href} href={item.href} onClick={close}>
+          <Icon name={item.icon} size={18} /><span>{item.label}</span><small>{item.detail}</small>
+        </a>)}
+        {!results.length && <span role="status">No matches</span>}
+      </div>
+    </Dialog>
+  );
+}
+
 function Topbar({
+  openSwitch,
   section,
   hostname,
   refreshedAt,
@@ -537,6 +587,7 @@ function Topbar({
   theme,
   onThemeChange,
 }: {
+  openSwitch: () => void;
   section: DashboardSectionId;
   hostname: string;
   refreshedAt: number | null;
@@ -567,6 +618,9 @@ function Topbar({
       </div>
       <div class="topbar-actions">
         {refreshedAt !== null && <span class="last-update">Updated {new Date(refreshedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
+        <button type="button" class="icon-button quick-switch" onClick={openSwitch} aria-label="Quick switch" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k">
+          <Icon name="search" size={17} /><span>Quick switch</span><kbd>Ctrl K</kbd>
+        </button>
         <NotificationsMenu items={notices} />
         <button class="icon-button" type="button" disabled={manualRefresh} onClick={() => void refreshNow()} aria-label="Refresh dashboard" aria-busy={manualRefresh}>
           <Icon name="refresh" />
@@ -749,8 +803,24 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
       href: '#storage',
     }));
 
+  const [switchOpen, setSwitchOpen] = useState(false);
+  useEffect(() => {
+    if (active === 'terminal' || homeFocused) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey ||
+          !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+      if (document.querySelector('[aria-modal="true"],dialog[open]') ||
+          (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],.xterm'))) return;
+      event.preventDefault();
+      setSwitchOpen(true);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [active, homeFocused]);
+
   return (
     <>
+      {switchOpen && <QuickSwitch pages={visibleDashboardSections(navigationOrder, hiddenPages, serversEnabled)} servers={data.servers.data ?? []} close={() => setSwitchOpen(false)} />}
       <a class="skip-link" href="#main-content" onClick={(event) => {
         event.preventDefault();
         document.getElementById('main-content')?.focus();
@@ -758,11 +828,11 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
       <div class={`dashboard-shell${homeFocused ? ' is-home-focus' : ''}`}>
         <Sidebar active={active} status={liveStatus([data.overview.phase, data.inventory.phase, data.servers.phase])} csrfToken={csrfToken} order={navigationOrder} hiddenPages={hiddenPages} serversEnabled={serversEnabled} onOrderChange={changeNavigationOrder} onHiddenPagesChange={dashboardPreferences.setHiddenPages} onServersEnabledChange={dashboardPreferences.setServersEnabled} />
         <div class="dashboard-workspace">
-          <Topbar section={active} hostname={hostname} refreshedAt={refreshedAt} user={user} notices={notices} onRefresh={data.refresh} onLogout={onLogout} theme={theme} onThemeChange={setTheme} />
+          <Topbar openSwitch={() => setSwitchOpen(true)} section={active} hostname={hostname} refreshedAt={refreshedAt} user={user} notices={notices} onRefresh={data.refresh} onLogout={onLogout} theme={theme} onThemeChange={setTheme} />
           <MobileNav active={active} csrfToken={csrfToken} order={navigationOrder} hiddenPages={hiddenPages} serversEnabled={serversEnabled} />
           <main id="main-content" tabIndex={-1}>
             {active === 'overview' && <OverviewRoute data={data} themeLabel={themeLabel} csrfToken={csrfToken} canManageDocker={user.capabilities.includes('system.settings.write')} onSessionExpired={onSessionExpired} />}
-            {active === 'home' && <HomeRoute overview={data.overview.data} inventory={data.inventory.data} servers={data.servers.data ?? []} displayName={user.displayName} templates={dashboardPreferences.homeTemplates} activeHomeId={dashboardPreferences.activeHomeId} syncStatus={dashboardPreferences.syncStatus} onHomeChange={dashboardPreferences.setHomeState} csrfToken={csrfToken} homeFocus={homeFocused} onHomeFocusToggle={toggleHomeFocus} canManageDocker={user.capabilities.includes('system.settings.write')} onSessionExpired={onSessionExpired} />}
+            {active === 'home' && <HomeRoute serversEnabled={serversEnabled} serversPhase={data.servers.phase} overviewPhase={data.overview.phase} inventoryPhase={data.inventory.phase} overview={data.overview.data} inventory={data.inventory.data} servers={data.servers.data ?? []} displayName={user.displayName} templates={dashboardPreferences.homeTemplates} activeHomeId={dashboardPreferences.activeHomeId} syncStatus={dashboardPreferences.syncStatus} onHomeChange={dashboardPreferences.setHomeState} csrfToken={csrfToken} homeFocus={homeFocused} onHomeFocusToggle={toggleHomeFocus} canManageDocker={user.capabilities.includes('system.settings.write')} onSessionExpired={onSessionExpired} />}
             {active === 'storage' && <StoragePageRoute data={data} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
             {active === 'network' && <NetworkPageRoute data={data} csrfToken={csrfToken} canManageFirewall={user.capabilities.includes('network.firewall.write')} onSessionExpired={onSessionExpired} />}
             {active === 'host' && <HostPageRoute data={data} csrfToken={csrfToken} canManageDocker={user.capabilities.includes('system.settings.write')} canPower={user.capabilities.includes('system.power')} onSessionExpired={onSessionExpired} />}

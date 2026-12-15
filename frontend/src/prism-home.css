@@ -1,0 +1,307 @@
+.page--home .home-page-head {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 22px;
+  overflow-wrap: anywhere;
+}
+.home-page-head .home-local-note {
+  max-width: 100%;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.home-page-head .home-local-note:is(.home-local-note--conflict, .home-local-note--local) {
+  color: var(--text);
+}
+.prism-home-name {
+  margin-right: 3px;
+  padding-right: 10px;
+  border-right: 1px solid var(--line-strong);
+}
+.prism-home-summary {
+  position: relative;
+  isolation: isolate;
+  container-type: inline-size;
+  padding: 26px 30px;
+  overflow: hidden;
+  border: 1px solid #393855;
+  border-radius: 18px;
+  background: radial-gradient(ellipse 55% 180% at 76% 30%, #3f3782, #242449 54%, #191b31);
+  color: #faf9ff;
+}
+.prism-home-summary::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: -1;
+  width: 54%;
+  pointer-events: none;
+  background: url("./prism-home.svg") center right / min(100%, 570px) 100% no-repeat;
+  mask-image: linear-gradient(to right, transparent, black 28%);
+}
+.prism-home-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #c9bffe;
+  font-size: 11px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: .14em;
+}
+.prism-home-summary h2 {
+  margin: 10px 0 0;
+  font-size: clamp(23px, 3cqi, 28px);
+  line-height: 1.15;
+  letter-spacing: -.035em;
+}
+.prism-home-summary p {
+  margin: 7px 0 0;
+  color: #d1cfea;
+  font-size: 13px;
+}
+.prism-home-metrics {
+  display: grid;
+  grid-template-columns: .8fr 1fr 1fr;
+  gap: clamp(16px, 3cqi, 30px);
+  width: min(60%, 510px);
+  margin-top: 23px;
+  font-variant-numeric: tabular-nums;
+}
+.prism-home-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #cac8e3;
+  font-size: 12px;
+  font-weight: 600;
+}
+.prism-home-metric strong {
+  margin-bottom: auto;
+  color: #fff;
+  font-size: clamp(18px, 2.2cqi, 22px);
+  line-height: 1.22;
+  letter-spacing: -.025em;
+}
+.prism-home-metric small {
+  color: #c8c7e2;
+  font-size: 12px;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+.prism-home-metric > div {
+  height: 5px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #ffffff1c;
+}
+.prism-home-metric i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #ac99ff;
+}
+.prism-home-metric:nth-child(2) i { background: #77c6ff; }
+.prism-home-metric:nth-child(3) i { background: #65dfd2; }
+
+.prism-home-heading,
+.prism-home-action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.prism-home-heading {
+  margin: 22px 0 12px;
+  justify-content: space-between;
+}
+.prism-home-heading h2 {
+  margin: 0;
+  font-size: 18px;
+  letter-spacing: -.025em;
+}
+.prism-home-action {
+  flex: none;
+  min-height: 32px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent);
+  text-decoration: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.prism-home-action:hover { background: var(--surface-hover); }
+.prism-home-action:disabled { opacity: .55; cursor: wait; }
+.page--home .home-grid .home-widget { border-radius: 15px; }
+.page--home .home-widget h2 { font-size: 15px; letter-spacing: -.015em; }
+.page--home .home-widget > header { flex-shrink: 0; }
+.page--home .home-grid:not(.is-editing) .home-widget--kind-shortcut {
+  container-type: size;
+}
+.page--home .home-grid:not(.is-editing) .home-widget--kind-shortcut:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.page--home .home-grid:not(.is-editing) .home-widget--kind-shortcut .home-shortcut {
+  gap: 12px;
+  padding: 12px;
+}
+.page--home .home-shortcut > svg {
+  position: absolute;
+  top: 13px;
+  right: 13px;
+  width: 15px;
+  height: 15px;
+  border-radius: 0;
+  color: var(--muted);
+}
+.page--home .home-shortcut strong {
+  font-size: 14px;
+}
+.page--home .home-grid:not(.is-editing) .home-widget--kind-shortcut .home-shortcut :is(.home-shortcut-icon, .home-shortcut-badge) {
+  width: min(54cqi, 36cqb, 64px);
+  height: min(54cqi, 36cqb, 64px);
+  align-items: center;
+}
+.page--home .home-shortcut .home-shortcut-badge {
+  color: var(--widget-accent, var(--accent));
+  border: none;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 21px;
+}
+@container (min-width: 235px) {
+  .page--home .home-grid:not(.is-editing) .home-widget--kind-shortcut .home-shortcut {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 14px;
+    padding: 17px;
+    text-align: left;
+  }
+  .page--home .home-shortcut > svg {
+    position: static;
+    margin-left: auto;
+  }
+}
+@container (max-width: 125px) {
+  .page--home .home-shortcut > svg { display: none; }
+  .page--home .home-shortcut strong { font-size: 12px; }
+  .page--home .home-grid:not(.is-editing) .home-widget--kind-shortcut .home-shortcut {
+    gap: 7px;
+    padding: 5px;
+  }
+}
+
+.page--home .home-widget--kind-servers { container-type: inline-size; }
+.prism-reading-notice {
+  margin: 12px 16px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.page--home .home-server-list .server-artwork {
+  width: 34px;
+  height: 34px;
+}
+.page--home .home-server-list .server-artwork .game-mark {
+  width: 100% !important;
+  height: 100% !important;
+}
+.page--home .home-server-list .server-artwork > i { display: none; }
+.page--home .home-server-list > a {
+  grid-template-columns: 34px minmax(0, 1fr) auto auto;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.page--home .home-server-list > a > div {
+  display: grid;
+  gap: 4px;
+}
+.page--home .home-server-list strong { font-size: 13px; }
+.page--home .home-server-list small {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.page--home .home-server-list > a > span:last-child {
+  grid-column: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-self: end;
+  gap: 7px;
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 20px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.page--home .home-server-list > a > span:has(.status-dot--good) { color: var(--good); }
+.page--home .home-server-list > a > span:has(.status-dot--warning) { color: var(--warning); }
+@container (max-width: 425px) {
+  .page--home .home-server-list > a {
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    gap: 5px 10px;
+    padding: 10px 12px;
+  }
+  .page--home .home-server-list > a > span:last-child { grid-area: 1 / 3; }
+  .page--home .prism-player-count { grid-column: 2 / -1; }
+}
+@container (max-width: 245px) {
+  .page--home .home-server-list > a { grid-template-columns: minmax(0, 1fr); }
+  .page--home .home-server-list > a > .server-artwork { display: none; }
+  .page--home .home-server-list > a > span:last-child,
+  .page--home .prism-player-count {
+    grid-area: auto;
+    justify-self: start;
+  }
+}
+
+.page--home .home-note-pages { flex: none; gap: 5px; }
+.page--home .home-note-pages button { border-radius: 7px; font-size: 12px; }
+.page--home .home-note-pages button.is-active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: transparent;
+}
+.page--home .home-note,
+.page--home .home-note-editor {
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.page--home .home-note-editor {
+  flex: 1 0 auto;
+  min-height: 88px;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+}
+.page--home .home-note-editor:focus { border-color: var(--accent); }
+.prism-expanded-note .home-note-workspace { min-height: min(55dvh, 560px); }
+.prism-expanded-note .home-note-editor { font-size: 16px; }
+
+@container (max-width: 675px) {
+  .prism-home-summary::before { opacity: .17; }
+  .prism-home-metrics { width: 100%; max-width: 480px; }
+}
+@container (max-width: 440px) {
+  .prism-home-metrics { gap: 10px; }
+  .prism-home-metric small { display: block; margin-top: 3px; }
+}
+@media (max-width: 720px) {
+  .prism-home-summary { padding: 20px 17px; }
+  .page--home .home-page-actions { gap: 4px; }
+  .page--home .home-page-actions .button { padding-inline: 8px; overflow-wrap: normal; }
+  .page--home .home-page-head { align-items: start; gap: 11px; margin-bottom: 16px; }
+  .prism-home-heading { margin-top: 15px; }
+}
+@media (max-width: 380px) {
+  .page--home .home-page-actions .button { padding-inline: 4px; }
+  .page--home .home-page-actions .button svg { display: none; }
+}

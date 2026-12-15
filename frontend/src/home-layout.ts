@@ -64,7 +64,7 @@ export const HOMARR_HOME_ID = 'home-homarr';
 const MAX_NOTE_PAGES = 8;
 export const MAX_NOTE_TEXT_CHARACTERS = 7_000;
 const MAX_WIDGET_CONTENT = 8_000;
-const defaultAccent = '#d7f64d';
+const defaultAccent = '#b5a6ff';
 
 export const defaultHomeWidgets: ReadonlyArray<HomeWidget> = [
   { id: 'clock', kind: 'clock', size: 'compact', height: 'medium', title: 'Right now', content: '', url: '', color: '', icon: '' },

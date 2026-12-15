@@ -33,14 +33,18 @@
 
 ## Which version do I have?
 
-This wiki tracks the **1.14.1 source**. The installer normally downloads the
+This wiki tracks the **1.15.0 source**. The installer normally downloads the
 [latest published release](https://github.com/Riqqqque/Helix/releases/latest). A change can appear in the
 source and the wiki before your installation has it. Compare the version on
 your host with [release history](https://github.com/Riqqqque/Helix/wiki/Roadmap-and-Status) before following a
 new procedure.
 
-### In the 1.14.1 source
+### In the 1.15.0 source
 
+- Use [Quick switch](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#quick-switch)
+  to find a page or game server. The Prism dashboard also puts host readings
+  above your widgets, adds a larger view for notes and shows recent CPU
+  activity on server cards.
 - [Home](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync) can keep a recovered copy
   when two browsers edit the same layout. An export includes notes and links.
 - [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) runs Java Edition 26.4 on
