@@ -122,8 +122,14 @@ See [Network, Host, and Updates](https://github.com/Riqqqque/Helix/wiki/Network-
 | Method | Path | Capability | Body or query | Does |
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/settings/preferences` | `dashboard.customize` | | Saved dashboard preferences and their revision |
-| `PUT` | `/api/v1/settings/preferences` | `dashboard.customize` | `expected_revision` (integer), `preferences`: `navigation_order`, `metrics_refresh_ms`, `home_widgets`, optional `home_templates`, `active_home_id`, `colors` (`accent`, `text`, `surface`), `servers_enabled`, `hidden_pages` | Saves preferences. A stale revision is refused instead of overwriting another session's change. Rate limited |
+| `PUT` | `/api/v1/settings/preferences` | `dashboard.customize` | `expectedRevision` and `preferences` with `navigationOrder`, `metricsRefreshMs`, `homeWidgets`, `homeTemplates`, `activeHomeId`, `colors` (`accent`, `text`, `surface`), `serversEnabled`, `hiddenPages` | Saves preferences. Stale revisions return HTTP 409. |
 | `GET` | `/api/v1/weather` | `dashboard.customize` | Query `location` (2–120 characters), `unit` (`celsius` or `fahrenheit`) | Current weather and forecast for one place |
+
+Read the existing preferences before writing. The request limit is 80 KiB.
+The stored preferences object has a separate limit of 65,536 bytes. A
+`preferences_revision_conflict` response contains the server's `current`
+record. Compare it with the original and preserve conflicting edits before
+retrying. See [Home sync](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync).
 
 Navigation sections are `overview`, `home`, `storage`, `network`, `host`,
 `security`, `terminal`, `machines`, `servers`, `hooks`, `strands`, `globe`.
@@ -307,7 +313,7 @@ the next free one from that game's pool.
 | Method | Path | Capability | Body or query | Does |
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/servers/minecraft/versions` | `games.view` | Query `software` | Up to 128 published Minecraft versions for one software choice |
-| `POST` | `/api/v1/servers/minecraft` | `games.manage` | `name`, `software`, `version`, `memory_mb` (1024–24576), optional `cpu_millis`, `max_players` (1–10000), optional `game_port`, optional `network_exposure` (`private` or `public`), `start_on_boot`, `eula_accepted` (true), optional `custom_jar` (`source_path`, `java_version`), optional `pumpkin_bedrock_port` | Creates a native Minecraft server |
+| `POST` | `/api/v1/servers/minecraft` | `games.manage` | `name`, `software`, `version`, `memory_mb` (1024–65536), optional `cpu_millis`, `max_players` (1–10000), optional `game_port`, optional `network_exposure` (`private` or `public`), `start_on_boot`, `eula_accepted` (true), optional `custom_jar` (`source_path`, `java_version`), optional `pumpkin_bedrock_port` | Creates a native Minecraft server |
 | `POST` | `/api/v1/servers/vrising` | `games.manage` | `name`, `memory_mb` (2048–24576), optional `cpu_millis`, `max_players` (1–128), optional `game_port`, `query_port`, `network_exposure`, `list_on_browser` (default true), `start_on_boot` | Creates a V Rising server |
 | `POST` | `/api/v1/servers/valheim` | `games.manage` | `name`, `memory_mb` (1024–16384), optional `cpu_millis`, `max_players` (10), optional `game_port`, `network_exposure`, `start_on_boot`, optional `settings` | Creates a Valheim server |
 | `POST` | `/api/v1/servers/terraria` | `games.manage` | `name`, `software` (`vanilla` or `tmodloader`), `memory_mb` (512–8192), optional `cpu_millis`, `max_players` (1–255), optional `game_port`, `network_exposure`, `start_on_boot` | Creates a Terraria server |
@@ -324,6 +330,15 @@ Don't Starve Together 1–8 GiB, 1–64; Vintage Story 2–32 GiB, 1–64; Hytal
 4–32 GiB, 1–100. See
 [Servers and Marketplace](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace)
 and [Game Hosting and Capacity](https://github.com/Riqqqque/Helix/wiki/Game-Hosting-and-Capacity).
+
+### Calcite creation
+
+Use `GET /api/v1/servers/minecraft/versions?software=calcite` to check
+availability. For a fresh [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) server use `"software": "calcite"`
+and `"version": "26.4"`. Omit `custom_jar` and `pumpkin_bedrock_port`.
+The EULA acceptance requirement remains in effect. The `latest` option
+selects the pinned Calx build, `nightly-2026-12-14`. Runtime changes and
+migration are unavailable.
 
 ## Servers: port pools
 
@@ -404,14 +419,19 @@ Deploy options and results are in
 | `GET` | `/api/v1/servers/{instance_id}/marketplace/search` | `games.view` | Query `query`, `offset`, `limit` (default 20, 1–50), `provider`, `catalog` (`content` or `modpacks`) | Search filtered to this server's game version and loader |
 | `GET` | `/api/v1/servers/{instance_id}/marketplace/projects/{project_id}` | `games.view` | Query `provider` | Project and version detail |
 | `GET` | `/api/v1/servers/{instance_id}/player-analytics` | `games.view` | `range` query: `24h`, `7d` (default), `30d`, `90d`, or `1y` | Player counts, busy times, sessions, and players for a Minecraft server |
-| `PUT` | `/api/v1/servers/{instance_id}/startup-flags` | `games.manage` | `flags` (list of strings) | Saves extra Java flags for a Minecraft server. Applies on the next start or restart |
+| `PUT` | `/api/v1/servers/{instance_id}/startup-flags` | `games.manage` | `flags` (list of strings) | Saves flags for a JVM Minecraft server. Calcite and Pumpkin reject JVM flags. Applies on the next start or restart |
 | `PUT` | `/api/v1/servers/{instance_id}/address` | `games.manage` | `address` (string or null) | Saves or clears your own address for players, shown with a copy button |
-| `POST` | `/api/v1/servers/{instance_id}/marketplace/install` | `games.manage` | `project_id`, `version_id` (or null), optional `provider`, optional `restart_server` (boolean) | Job: installs verified JARs into `plugins/` or `mods/`. With `restart_server` on a running server, restarts it, checks it starts, and puts the old files back if not |
+| `POST` | `/api/v1/servers/{instance_id}/marketplace/install` | `games.manage` | `project_id`, `version_id` (or null), optional `provider`, optional `restart_server` (boolean) | Installs verified content. For Java plugins and mods, `restart_server` checks startup and rolls back failed changes. For Calcite, follow the stopped-server procedure below |
 | `GET` | `/api/v1/marketplace/modrinth/image` | `games.view`; session cookie, no CSRF | Query `path` | Same-origin proxy for Modrinth artwork |
 | `GET` | `/api/v1/marketplace/curseforge/image` | `games.view`; session cookie, no CSRF | Query `path` | Same-origin proxy for CurseForge artwork |
 | `GET` | `/api/v1/marketplace/curseforge/key` | `games.view` | | Whether a CurseForge API key is saved. Never returns the key |
 | `PUT` | `/api/v1/marketplace/curseforge/key` | `games.manage` | `key` (24–256 characters) | Saves the key and tests it. `probe` is `ok`, `cdn_blocked` or `unreachable`; only a rejected key undoes the save |
 | `DELETE` | `/api/v1/marketplace/curseforge/key` | `games.manage` | No body | Removes the key |
+
+For [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite#add-a-data-pack),
+search with `provider=modrinth&catalog=content`. Install a compatible 26.4
+data pack with the game stopped and `restart_server` false or omitted.
+Back up first and start the game manually after installation.
 
 ## Servers: backups
 
@@ -451,7 +471,7 @@ and [Server Migration](https://github.com/Riqqqque/Helix/wiki/Server-Migration).
 
 ## Route count
 
-This page lists 171 method and path pairs: `/healthz` plus 170 under `/api/v1`,
+This page lists 174 method and path pairs, with `/healthz` and 173 under `/api/v1`,
 including the three automation routes covered in the
 [Automation API](https://github.com/Riqqqque/Helix/wiki/Automation-API). The
 router in

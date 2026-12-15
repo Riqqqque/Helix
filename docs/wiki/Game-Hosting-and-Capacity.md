@@ -19,9 +19,9 @@ Docker memory limit with no swap:
 
 | Server | Container limit | Inside the container |
 | --- | --- | --- |
-| Java Minecraft (all software, modpacks, custom JAR) | Setting + 1 GiB | Java heap `-Xmx` = setting |
+| Minecraft on a JVM (including modpacks and custom JARs) | Setting + 1 GiB | Java heap `-Xmx` = setting |
 | Hytale | Setting + 1 GiB | Java heap `-Xmx` = setting |
-| Pumpkin | Setting | No Java heap |
+| [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) and [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin) | Setting | Native process with no Java heap. Calcite uses Calx and Pumpkin uses Rust. |
 | Terraria | Setting + 512 MiB | |
 | V Rising, Valheim, Palworld, other Steam and dedicated games | Setting + 1 GiB | |
 

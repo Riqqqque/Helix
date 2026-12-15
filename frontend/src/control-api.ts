@@ -292,7 +292,7 @@ export interface ManagedServer {
 }
 
 export type ServerAction = 'start' | 'stop' | 'restart' | 'kill' | 'update' | 'backup';
-export type MinecraftSoftware = 'custom' | 'vanilla' | 'paper' | 'purpur' | 'folia' | 'leaves' | 'fabric' | 'neoforge' | 'forge' | 'quilt' | 'pumpkin' | 'pufferfish';
+export type MinecraftSoftware = 'custom' | 'vanilla' | 'paper' | 'purpur' | 'folia' | 'leaves' | 'fabric' | 'neoforge' | 'forge' | 'quilt' | 'pumpkin' | 'calcite' | 'pufferfish';
 
 export interface MinecraftCreateInput {
   pumpkin_bedrock_port?: number;

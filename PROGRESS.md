@@ -1,6 +1,6 @@
 # Helix Progress
 
-Last updated: 2026-09-28
+Last updated: 2026-12-14
 
 This is the implementation ledger. [ROADMAP.md](ROADMAP.md) describes intended
 ordering; it is not evidence that a feature works.
@@ -8,7 +8,15 @@ ordering; it is not evidence that a feature works.
 Status vocabulary: **NOT STARTED**, **DESIGNING**, **IMPLEMENTING**,
 **IMPLEMENTED — UNVALIDATED**, **TESTED**, **BLOCKED**, **COMPLETE**.
 
-## Overall status
+## 1.14.0
+
+Home conflict handling, note serialization, update snapshot failures, the
+Calcite release pin and data pack validation have regression coverage.
+The Linux workspace passed Clippy and 625 tests including ignored fixtures.
+Calcite support is experimental. Live player joins, third-party plugins
+and world persistence across nightly upgrades remain unverified.
+
+## Earlier status
 
 Server integration API expansion: **TESTED** in isolated Linux HTTP/broker and
 filesystem fixtures. Server-relative files, checked chunked uploads/downloads,

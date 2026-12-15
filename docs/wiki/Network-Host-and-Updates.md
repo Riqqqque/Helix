@@ -249,10 +249,11 @@ type `UPDATE HELIX`. Then the broker:
    GitHub, and checks the archive against the listed SHA-256 (and against
    GitHub's own asset digest when GitHub provides one).
 5. Rejects archives with unexpected paths, then unpacks.
-6. Records a rollback point: tags the current dashboard and gateway images as
+6. Tags the current dashboard and gateway images as
    `helix-rollback`, copies the current `helix-privd` and `helix-terminald`,
    and takes a dashboard state snapshot in
-   `/srv/helix/dashboard/backups/helix-update-<time>.db` when it can.
+   `/srv/helix/dashboard/backups/helix-update-<time>.db`.
+   **In Helix 1.14.0, a failed snapshot blocks installation.**
 7. Builds the new dashboard, gateway, broker, and terminal images.
 8. Starts `helix-finalize-update.service` and restarts.
 

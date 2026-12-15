@@ -20,7 +20,6 @@ export function parseModpackIconUrl(value: unknown): string | null {
 }
 
 export function serverIconSource(server: Pick<ManagedServer, 'appearance' | 'modpackIconUrl'>): string | null {
-  if (server.appearance.kind === 'custom') return server.appearance.imageUrl;
-  if (server.appearance.kind === 'preset') return null;
-  return parseModpackIconUrl(server.modpackIconUrl);
+  // ServerArtwork renders presets and the game's own icon locally.
+  return server.appearance.kind === 'custom' ? server.appearance.imageUrl : null;
 }

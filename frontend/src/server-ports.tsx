@@ -48,6 +48,9 @@ export interface PortProfile {
 export function portProfile(kind: string, software: string): PortProfile {
   const soft = software.trim().toLowerCase();
   if (kind === 'minecraft') {
+    if (soft === 'calcite') {
+      return { gameProtocol: 'TCP (Java)', queryLabel: 'Query', purpose: 'Calcite uses the Java Edition game port. Data packs need no extra ports.', presets: [], configNote: null };
+    }
     if (soft === 'pumpkin') {
       return { gameProtocol: 'TCP (Java)', queryLabel: 'Bedrock (TCP + UDP)', purpose: 'Open extra ports for tools that listen on their own port. Pumpkin runs its own native plugins, so Java plugin presets do not apply.', presets: [], configNote: null };
     }

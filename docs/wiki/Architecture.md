@@ -1,6 +1,6 @@
 # Architecture
 
-This page is the technical map of Helix 1.10: the Rust crates, the frontend,
+This guide maps the Helix 1.14.0 source. It covers the Rust crates, the frontend,
 where data lives, which process runs with which privileges, and how a request
 moves through the system. For a plain-language tour, start with
 [How Helix Works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works).
@@ -21,7 +21,7 @@ flowchart LR
 ## Workspace crates
 
 The Cargo workspace (`Cargo.toml`) has twelve members. All share version
-`1.10.0`, edition 2024, `rust-version = "1.88"`, and the
+`1.14.0`, edition 2024, `rust-version = "1.100"`, and the
 `AGPL-3.0-or-later` license. `unsafe_code` is forbidden workspace-wide.
 
 | Crate | Builds | Role |
@@ -45,7 +45,7 @@ host modules.
 
 ## Frontend structure
 
-The dashboard is a static Preact 10 + TypeScript app built by Vite into
+The dashboard is a static Preact 11 and TypeScript app built by Vite into
 `frontend/dist`. `helixd` serves those files; Node.js is a build tool only.
 
 - `frontend/src/main.tsx` boots the app; `app.tsx` holds the shell (sidebar,
@@ -142,7 +142,7 @@ these targets:
 | Target | Base | Output |
 | --- | --- | --- |
 | `frontend-build` | `node:24-bookworm-slim` | Runs `npm ci` and `npm run build`. |
-| `rust-build` | `rust:1.88-bookworm` | Builds `helixd`, `helixctl`, `helix-privd`, and `helix-terminald` in release mode. |
+| `rust-build` | `rust:1.100.1-bookworm` | Builds `helixd`, `helixctl`, `helix-privd`, and `helix-terminald` in release mode. |
 | `linux-test` | `rust-build` | Runs fmt, Clippy with `-D warnings`, the full test suite with `--include-ignored`, and the server API smoke test. |
 | `privd` | `scratch` | Just the `helix-privd` binary, for installing on the host. |
 | `terminald` | `scratch` | Just the `helix-terminald` binary. |
@@ -154,7 +154,10 @@ these targets:
 runs `dashboard` and `gateway` on a private bridge network with
 inter-container traffic disabled. Game runtime images (Valheim, V Rising,
 Terraria, Hytale, and others) are built from folders under
-`crates/helix-privd/`.
+`crates/helix-privd/`. [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) runs the official
+`ghcr.io/ellipog/calcite` image by digest. That image contains the native
+Calx executable. The instance directory holds world data and configuration.
+Helix disables automatic runtime updates and hot restart.
 
 ## Request lifecycle
 

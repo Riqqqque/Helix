@@ -1,6 +1,8 @@
 import {
   collectHomeWidgets,
   MAX_WIDGETS_PER_HOME,
+  remainingWidgetSlots,
+  widgetContentFits,
   normalizeShortcutUrl,
   type HomeTemplate,
   type HomeWidget,
@@ -10,7 +12,6 @@ import {
 const WIDGET_CLIPBOARD_STORAGE_KEY = 'helix.home.widget-clipboard';
 const HOME_WIDGET_CLIPBOARD_FORMAT = 'helix-home-widgets';
 const MAX_CLIPBOARD_CHARACTERS = 70_000;
-const MAX_TOTAL_WIDGETS = 64;
 
 export function newHomeWidgetId(kind: HomeWidgetKind, salt = ''): string {
   return `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}${salt.length > 0 ? `-${salt}` : ''}`;
@@ -24,10 +25,6 @@ export function cloneHomeWidgets(widgets: readonly HomeWidget[]): HomeWidget[] {
     delete copy.layout;
     return copy;
   });
-}
-
-function totalHomeWidgetCount(templates: readonly HomeTemplate[]): number {
-  return templates.reduce((total, template) => total + template.widgets.length, 0);
 }
 
 export function mergeHomarrShortcuts(
@@ -92,7 +89,9 @@ export function parseHomeWidgetsClipboard(value: string): HomeWidget[] {
       if (typeof item !== 'object' || item === null || Array.isArray(item)) return item;
       return { ...(item as Record<string, unknown>), id: `clip${index}` };
     });
-    return collectHomeWidgets(withIds).map((widget) => (
+    const widgets = collectHomeWidgets(withIds);
+    if (widgets.some((widget) => !widgetContentFits(widget.content))) return [];
+    return widgets.map((widget) => (
       widget.kind === 'shortcut'
         ? { ...widget, url: normalizeShortcutUrl(widget.url), icon: normalizeShortcutUrl(widget.icon) }
         : widget
@@ -130,7 +129,7 @@ export function pasteHomeWidgets(
   const clones = cloneHomeWidgets(incoming);
   if (clones.length === 0) return { error: 'Copy a widget first.' };
   const roomOnHome = MAX_WIDGETS_PER_HOME - target.widgets.length;
-  const roomOverall = MAX_TOTAL_WIDGETS - totalHomeWidgetCount(templates);
+  const roomOverall = remainingWidgetSlots(templates);
   const room = Math.min(roomOnHome, roomOverall, clones.length);
   if (room <= 0) {
     if (roomOnHome <= 0) return { error: `${target.name} already has ${MAX_WIDGETS_PER_HOME} widgets.` };

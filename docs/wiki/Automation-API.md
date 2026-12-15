@@ -111,7 +111,7 @@ What each action does on a native server:
 | Action | What happens | `result.detail` |
 | --- | --- | --- |
 | `start` | Installs staged file changes, starts the server, waits until the game is ready | `online`, `already_running`, `applied_pending`, `pending_error` |
-| `stop` | Java Minecraft first runs `save-all flush`; if the save cannot be confirmed the server stays running. Then a clean stop | `online: false`, `already_stopped` |
+| `stop` | JVM Minecraft and Calcite first request `save-all flush`. Helix still requests a clean shutdown if the console cannot confirm the save | `online: false`, `already_stopped` |
 | `restart` | Stop, install staged changes, start, wait until ready | `online`, `previously_running`, `applied_pending`, `pending_error` |
 | `kill` | Force-stops the container. Can lose unsaved progress | `online: false`, `already_stopped` |
 | `update` | Updates the server software with its own checks and backup. A modpack server moves to the newest compatible release with a full safety backup and rollback | Update detail |
@@ -131,8 +131,8 @@ support `kill`.
 
 | `mode` | When |
 | --- | --- |
-| `live` | A running Java Minecraft server with a working console. Helix turns off autosave, flushes the world, archives the folder while players stay connected, and always turns autosave back on |
-| `stopped` | Any other running server, or a Minecraft server whose console did not answer. Helix stops it, backs up, and starts it again |
+| `live` | A running JVM Minecraft server with a working console. Helix pauses autosave, flushes the world, archives the folder while players stay connected, then requests `save-on` |
+| `stopped` | Calcite, Pumpkin, other running games, or JVM Minecraft if the console did not answer. Helix stops the game, backs up, then attempts to start it again |
 | `offline` | The server was already stopped |
 
 ### Player analytics
@@ -203,10 +203,10 @@ the flag and start the server again.
 | `set_native_browser_listing` | `settings` | `list_on_browser` (boolean) | V Rising server-list visibility. Reports `restart_required` when running |
 | `add_server_port` | `settings` | `port` (1024 or higher), `protocol` (`tcp`, `udp` or `both`), optional `label` | Adds one extra port, or updates its protocol and label if it is already listed. Refused if another server or program uses it. Rebuilds the container |
 | `remove_server_port` | `settings` | `port` | Removes one extra port. Rebuilds the container |
-| `set_custom_jvm_flags` | `settings` | `flags`: up to 64 strings, up to 512 characters each | Java Minecraft only. Applies on the next start or restart |
+| `set_custom_jvm_flags` | `settings` | `flags`: up to 64 strings, up to 512 characters each | JVM Minecraft only. Applies on the next start or restart |
 | `set_server_address` | `settings` | `address` (string up to 255 characters, or null/empty to clear) | Saves your own address for players, such as `play.example.com:25565`. Letters, digits, `.`, `-`, `_`, `:`, `[` and `]` only; no protocol. Shown with a copy button and returned as `custom_address` in `server_detail` |
 | `set_server_network_exposure` | `network` | `enabled` (boolean) | Adds or removes Helix-owned host firewall rules for the game port. Never changes your router |
-| `change_native_runtime` | `update` | `version` (string, or null to repair the current version), `expected_version`, `expected_build`, `confirmation_name` (the exact server name) | Published Minecraft software only. A job |
+| `change_native_runtime` | `update` | `version` (string, or null to repair the current version), `expected_version`, `expected_build`, `confirmation_name` (the exact server name) | Eligible Minecraft software only. Calcite is pinned and rejects this job |
 
 ### Marketplace
 
@@ -214,10 +214,15 @@ the flag and start the server again.
 | --- | --- | --- | --- |
 | `server_marketplace_search` | `view` | `query` (string, up to 120 bytes), `offset` (0–10000), `limit` (1–50), optional `provider` (`modrinth` default, or `curseforge`), optional `catalog` (`content` default, or `modpacks`) | Filtered to the server's game version and loader |
 | `server_marketplace_project` | `view` | `project_id`, optional `provider` | Project and version compatibility detail |
-| `install_server_marketplace_content` | `files.write` | `project_id`, `version_id` (string, or null for the newest compatible release), optional `provider`, optional `restart_server` | A job. Writes checksum-verified JARs into `plugins/` or `mods/` with required dependencies. Result includes `restart_required` |
+| `install_server_marketplace_content` | `files.write` | `project_id`, `version_id` (string, or null for the newest compatible release), optional `provider`, optional `restart_server` | A job. Installs verified files for this server’s loader. Result includes `restart_required` |
 
 > [!NOTE]
-> Without `restart_server`, marketplace installs write the files into the server
+> [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite#add-a-data-pack)
+> accepts Modrinth data packs only. Stop the server, take a backup and use
+> `"provider": "modrinth"` and `"catalog": "content"` for the search. Omit
+> `restart_server` or set it to false for installation. Start the game manually.
+>
+> For Java plugins and mods, without `restart_server`, installs write the files into the server
 > folder and leave a running server running; restart it yourself when the result
 > says `restart_required: true`. With `"restart_server": true` (1.10.2 and later)
 > a running server is stopped before the files change, started again, and
@@ -300,7 +305,8 @@ See [Server files](#server-files) for every action.
 | `player_lists` | `whitelist.json`, `ops.json` and ban lists, replacing the target's |
 | `worlds` | The world, nether and end folders, replacing the target's worlds |
 
-The target must be a Helix-managed server. The copy backs up the target, stops
+Both servers must be Helix-managed JVM Minecraft servers. Calcite and
+Pumpkin cannot participate. The copy backs up the target, stops
 it, writes the files, and starts it again if it was running. If anything fails,
 including the target not starting, Helix restores the backup. A plugin or mod
 JAR replaces the target JAR that declares the same name; set
@@ -545,7 +551,7 @@ it after uploading plugins or configs to a running server.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `backup` | `true` | Back up first. A running Java Minecraft server is backed up live; other servers are stopped for it |
+| `backup` | `true` | Back up first. A live backup requires a running JVM Minecraft server with a responsive console. Other running servers stop for it |
 | `start` | `true` | Start the server afterwards. `false` matters only for a server that was already stopped; a running server is always started again |
 | `expect_log` | none | Console text, 1 to 200 characters. After the game is ready, Helix waits up to a minute for a console line that contains it |
 | `revert_on_failure` | `true` | If the server does not come back, put the previous files back and start it again |

@@ -38,6 +38,29 @@
   line-height: 1.55;
 }
 
+.marketplace-calcite-plugins {
+  margin-top: 9px;
+  font-size: 12px;
+}
+
+.marketplace-calcite-plugins summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.marketplace-calcite-plugins p {
+  margin-top: 6px;
+  font-size: inherit;
+}
+
+.marketplace-calcite-plugins a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 14px 0 0;
+  color: var(--text);
+}
+
 .marketplace-modrinth,
 .marketplace-attribution a {
   display: inline-flex;

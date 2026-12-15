@@ -11,7 +11,7 @@ Related pages:
 
 - [Backups](https://github.com/Riqqqque/Helix/wiki/Backups): back up, restore, keep rules, and the backup trash.
 - [Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes): file changes made while a server runs.
-- [Hytale](https://github.com/Riqqqque/Helix/wiki/Hytale), [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin), and [Valheim](https://github.com/Riqqqque/Helix/wiki/Valheim): game-specific guides.
+- [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite), [Hytale](https://github.com/Riqqqque/Helix/wiki/Hytale), [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin), and [Valheim](https://github.com/Riqqqque/Helix/wiki/Valheim): game-specific guides.
 - [Copy a server into Helix](https://github.com/Riqqqque/Helix/wiki/Server-Migration) and [Copying Between Servers](https://github.com/Riqqqque/Helix/wiki/Copying-Between-Servers).
 - [Game Hosting and Capacity](https://github.com/Riqqqque/Helix/wiki/Game-Hosting-and-Capacity): sizing memory, CPU, and disk.
 - [Finding and editing a Helix server](https://github.com/Riqqqque/Helix/blob/main/docs/SERVER-AUTOMATION.md): host paths and safe file replacement from SSH and scripts.
@@ -21,6 +21,7 @@ Related pages:
 | Game | Software | Default port | Notes |
 | --- | --- | --- | --- |
 | Minecraft Java | Paper, Purpur, Folia, Leaves, Pufferfish, Fabric, Quilt, Forge, NeoForge, Vanilla, a modpack, or your own JAR | 25565 TCP | Console, settings form, marketplace, live backups |
+| Minecraft (Calcite) | Calx nightly for Java Edition 26.4 | 25565 TCP for players | [New worlds and Modrinth data packs](https://github.com/Riqqqque/Helix/wiki/Calcite) |
 | Minecraft (Pumpkin) | Pumpkin, a native Rust server | 25565 TCP plus a Bedrock TCP/UDP port | See [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin) |
 | Hytale | Official dedicated server on Java 25 | 5520 UDP (QUIC) | See [Hytale](https://github.com/Riqqqque/Helix/wiki/Hytale) |
 | Valheim | Steam dedicated server | 2456–2457 UDP | Thunderstore mods. See [Valheim](https://github.com/Riqqqque/Helix/wiki/Valheim) |
@@ -36,9 +37,8 @@ Related pages:
 | Don't Starve Together | Klei dedicated server | 10999 UDP, plus one for Caves | A Klei cluster token is needed for public listing |
 | Vintage Story | Official .NET dedicated server | 42420 TCP | |
 
-The game chooser uses Helix's own marks, not publisher artwork. Nothing is
-installed on the host operating system: each game's runtime is a Docker image that
-Helix builds the first time you create a server for that game. When you remove the
+The game chooser uses [bundled artwork](https://github.com/Riqqqque/Helix/blob/main/docs/game-icons.md).
+Each game's runtime runs in a Docker image that Helix builds or pulls on first use. When you remove the
 last active server of a game that has its own runtime image (V Rising, Valheim,
 Terraria, Palworld, and the Steam games), Helix deletes that image. A removed
 server can still be restored; Helix rebuilds the image if needed.
@@ -57,8 +57,9 @@ time. The job keeps running if you close the page.
 
 ### Minecraft
 
-Pick the software and the Minecraft version. The version list loads published
-releases for that software, including **Latest stable**. Paper, Folia, and Leaves
+Pick the software and the Minecraft version. Version choices depend on the
+server. [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) uses `nightly-2026-12-14`
+even when you choose the latest option. Paper, Folia, and Leaves
 leave out experimental versions that create would refuse. You also choose the
 player limit, private or public player access, and accept the Minecraft EULA.
 
@@ -79,7 +80,7 @@ player limit, private or public player access, and accept the Minecraft EULA.
 - **Start with a modpack** creates a server from a Modrinth or CurseForge pack.
   See [Modpacks](#modpacks).
 
-Memory for Minecraft is 1–24 GiB (the create dialog offers 2–16 GiB). For a
+Memory for Minecraft is 1–64 GiB. For a
 modpack, Helix suggests an amount from the loader and the host's free memory
 until you choose one yourself.
 
@@ -133,10 +134,12 @@ tabs. Tabs that do not apply to a game are hidden.
 | Overview | All | Join addresses, Ports card, server details, start after boot, memory and CPU |
 | Console | Minecraft, Hytale, Valheim | Live console with retained history. Valheim shows output only. |
 | Settings | Minecraft, Valheim | Settings form |
-| Files | All | Host file browser rooted at the server folder |
+| Files | All | Host file browser rooted at the server folder. Stop the game before editing because these changes are immediate. |
 | Backups | All | See [Backups](https://github.com/Riqqqque/Helix/wiki/Backups) |
 | Logs | All | Recent container output |
 | Performance | All | CPU, memory, TPS for Minecraft |
+| Add-ons | Calcite | Modrinth data packs for the default world. Stop the server before installing. |
+| Players | Minecraft | Players, sessions and activity over time |
 | Marketplace | Paper-family and mod-loader Minecraft servers | Plugins or mods. Named **Mods** for Hytale and Valheim. |
 | Advanced | All | Runtime identity, server software, copy to another server, memory and CPU, **Check for update**, **Remove server** |
 
@@ -226,13 +229,12 @@ it had reached.
 
 Stopping:
 
-- **Java Minecraft:** Helix first asks for `save-all flush` and waits up to 30
-  seconds for the world save. If the console cannot answer (for example while
-  the server is still starting), Helix goes ahead: the stop is Minecraft's
-  normal shutdown signal, and Minecraft saves the world itself when it gets it.
-  Then Helix stops the container with no forced-kill deadline and waits
-  up to about three minutes. If the server is still shutting down, the job says so
-  and nothing is killed; use **Kill** only as a last resort.
+- For **JVM Minecraft and Calcite**, Helix requests `save-all flush` and waits
+  up to 30 seconds for confirmation. If the console cannot confirm the save,
+  the broker logs a warning and still requests a normal shutdown.
+  Helix waits up to about three minutes for the container to exit. The job
+  reports if shutdown is still underway. Docker lets the server finish with
+  no forced-kill deadline. Use **Kill** only as a last resort.
 - **Pumpkin:** the same clean container stop, without the `save-all flush` step.
 - **Valheim:** up to 120 seconds to save and exit.
 - **Hytale:** up to 100 seconds, so its own 90-second shutdown can finish.
@@ -273,7 +275,9 @@ names it instead of reporting success.
 - The game port can be changed here. Helix rebinds the container right away,
   skips ports AMP already claims, and removes public access on the old port.
 
-Pumpkin uses `pumpkin.toml`; see [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin).
+Calcite uses `server.properties` for common options and `calcite.properties`
+for its own settings. See the [Calcite guide](https://github.com/Riqqqque/Helix/wiki/Calcite).
+Pumpkin uses `pumpkin.toml`. See [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin).
 Other games are configured through their own files in Files, or through Valheim's
 Settings tab.
 
@@ -284,7 +288,7 @@ recreates the container with the new limits and starts it again if it was
 running, so players are disconnected briefly.
 
 - Memory ranges per game are listed under [Creating a server](#creating-a-server).
-  For Java Minecraft, the setting is also the Java heap (`-Xmx`); the container
+  For JVM Minecraft, the setting is also the Java heap (`-Xmx`); the container
   gets about 1 GiB more for Java's own overhead.
 - The CPU cap is off, or 0.25 to 128 cores.
 - Type memory the way you think of it: `6G`, `6.5 GB`, `6144`, or `512 MB` all
@@ -299,7 +303,8 @@ busy at once. When they are, Linux stops one of them to free memory. See
 
 ### Custom Java flags
 
-Java Minecraft servers can run with your own Java flags, set through the API with
+JVM servers accept Java flags through the API. Calcite and Pumpkin run
+without a JVM and reject these flags. To customize a JVM server, use
 `set_custom_jvm_flags`. They apply on the next start or restart and come after
 Helix's flags. See the
 [Automation API](https://github.com/Riqqqque/Helix/wiki/Automation-API#resources-and-ports).
@@ -319,8 +324,7 @@ which covers the Helix dashboard and gateway containers.
 ### Server icons
 
 Every native or imported server can use a Helix preset or your own PNG or JPEG.
-The browser crops and resizes it and uploads at most 512 KiB. Modpack servers
-default to the pack's catalog artwork; **Restore default** brings it back.
+The browser crops and resizes it and uploads at most 512 KiB. **Restore default** brings back the game icon, including for modpack servers. Helix keeps your custom uploads and preset choices until you change them.
 
 ## Ports
 
@@ -353,7 +357,7 @@ Presets match the software:
 | --- | --- |
 | Paper, Purpur, Folia, Leaves, Pufferfish | Simple Voice Chat (UDP 24454), BlueMap (TCP 8100), Dynmap (TCP 8123), Geyser (UDP 19132), with their `plugins/` config paths |
 | Fabric, Quilt, Forge, NeoForge | The mod versions, with their `config/` paths |
-| Vanilla, Pumpkin, Hytale, other games | None; add the port the mod or tool documents |
+| Vanilla, Calcite, Pumpkin, Hytale, other games | None; add the port the mod or tool documents |
 
 **Save ports** recreates the container and restarts the server, so players are
 disconnected for about a minute. The port must be free on the host; if another
@@ -422,6 +426,8 @@ does not become ready, Helix restores the whole backup, including worlds and
 settings. A stopped server stays stopped, so start it yourself and restore from
 **Backups** if that start fails.
 
+- [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) uses a pinned nightly.
+  Software updates and runtime repair are disabled for this build.
 - Pumpkin tracks releases, so it offers **Change release** and **Repair files**.
 - Modpacks keep their Minecraft and loader versions together; update them with
   the modpack banner. **Repair files** still works.
@@ -463,6 +469,7 @@ What each server gets:
 | Paper, Purpur, Leaves, Pufferfish | Plugins (CurseForge lists them as Bukkit plugins) |
 | Folia | Only plugins that declare Folia support |
 | Fabric, Quilt, Forge, NeoForge | Mods for that loader |
+| [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite#add-a-data-pack) | **Add-ons** installs Modrinth data packs for the default world only. Stop first and start manually. |
 | Vanilla, custom JAR, Pumpkin | No marketplace |
 | Hytale | CurseForge mods (the **Mods** tab) |
 | Valheim | Thunderstore packages (the **Mods** tab) |
@@ -470,6 +477,8 @@ What each server gets:
 A missing or negative Modrinth server-side flag is shown as a warning, not a
 block. Project pages render the catalog description with scripts removed and only
 HTTPS images from known hosts.
+
+### Installing plugins and mods
 
 **Install** on a search card, or **Review installation** on a project page, runs
 as a job. Helix picks a compatible release (open the project to choose another),

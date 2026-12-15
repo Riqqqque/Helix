@@ -4,9 +4,10 @@ import { parseModpackIconUrl, serverIconSource } from './server-icon-source';
 const modrinth = '/api/v1/marketplace/modrinth/image?path=%2Fdata%2Fpack%2Ficon.png';
 const curseforge = '/api/v1/marketplace/curseforge/image?path=%2Favatars%2F12%2F345%2Ficon.webp';
 
-describe('inherited modpack artwork', () => {
-  it.each([modrinth, curseforge])('uses safe pack artwork as the default: %s', (url) => {
-    expect(serverIconSource({ appearance: { kind: 'default', revision: 0 }, modpackIconUrl: url })).toBe(url);
+describe('server artwork', () => {
+  it.each([modrinth, curseforge])('keeps valid pack metadata separate from the default server icon: %s', (url) => {
+    expect(parseModpackIconUrl(url)).toBe(url);
+    expect(serverIconSource({ appearance: { kind: 'default', revision: 0 }, modpackIconUrl: url })).toBeNull();
   });
 
   it.each([undefined, null, '', 'https://example.com/icon.png', '//example.com/icon.png',
@@ -25,7 +26,4 @@ describe('inherited modpack artwork', () => {
       contentType: 'image/png', width: 512, height: 512, imageUrl: '/custom-icon' }, modpackIconUrl: modrinth })).toBe('/custom-icon');
   });
 
-  it('uses the pack again after restoring the default', () => {
-    expect(serverIconSource({ appearance: { kind: 'default', revision: 0 }, modpackIconUrl: curseforge })).toBe(curseforge);
-  });
 });

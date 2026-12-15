@@ -14,6 +14,8 @@ import {
   normalizeHomeWidgets,
   normalizeShortcutUrl,
   parseNoteWidgetConfiguration,
+  serializeNoteWidgetConfiguration,
+  remainingWidgetSlots,
   parseWeatherWidgetConfiguration,
   readHomeWidgets,
   replaceHomarrHome,
@@ -52,6 +54,64 @@ describe('home layout', () => {
 
   it('preserves an intentionally empty Home', () => {
     expect(normalizeHomeWidgets([])).toEqual([]);
+  });
+
+  it('retains a Home and its pages when names are blank during editing', () => {
+    const note = defaultHomeWidgets.find((widget) => widget.kind === 'note')!;
+    const config = parseNoteWidgetConfiguration(note.content);
+    config.pages[0]!.title = '';
+    config.pages.push({ id: 'two', title: 'Second', content: 'More text' });
+    const homes = normalizeHomeTemplates([
+      { id: 'main', name: 'Main', widgets: [] },
+      { id: 'work', name: ' ', widgets: [{ ...note, content: JSON.stringify(config) }] },
+    ]);
+    expect(homes[1]).toMatchObject({ id: 'work', name: 'Home 2' });
+    const restored = parseNoteWidgetConfiguration(homes[1]!.widgets[0]!.content);
+    expect(restored.pages).toEqual([{ ...config.pages[0], title: 'Page 1' }, config.pages[1]]);
+    expect(restored.activePageId).toBe(config.activePageId);
+  });
+
+  it('keeps Unicode notes intact across local storage, export and import', () => {
+    const note = defaultHomeWidgets.find((widget) => widget.kind === 'note')!;
+    const config = parseNoteWidgetConfiguration(note.content);
+    config.pages[0]!.content = '🌊'.repeat(7_000);
+    config.pages.push({ id: 'empty', title: 'Empty', content: '' });
+    const content = serializeNoteWidgetConfiguration(config)!;
+    expect(content.length).toBeGreaterThan(8_000);
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    });
+    saveHomeWidgets([{ ...note, content }]);
+    const [home] = normalizeHomeTemplates([{ id: 'work', name: 'Work', widgets: readHomeWidgets() }]);
+    const imported = importHomeTemplate(exportHomeTemplate(home!));
+    expect(parseNoteWidgetConfiguration(imported.widgets[0]!.content)).toEqual(config);
+  });
+
+  it('rejects an edit or import that would truncate escaped note JSON', () => {
+    const note = defaultHomeWidgets.find((widget) => widget.kind === 'note')!;
+    const config = parseNoteWidgetConfiguration(note.content);
+    config.pages[0]!.content = '"'.repeat(4_000);
+    expect(serializeNoteWidgetConfiguration(config)).toBeNull();
+    const content = JSON.stringify(config);
+    const widgets = [{ ...note, content }];
+    const exported = exportHomeTemplate({ id: 'work', name: 'Work', accent: '#123abc', widgets });
+    expect(JSON.parse(exported).template.widgets[0].content).toBe(content);
+    expect(() => importHomeTemplate(exported)).toThrow(/too large/u);
+    expect(parseHomeWidgetsClipboard(exportHomeWidgetsClipboard(widgets))).toEqual([]);
+  });
+
+  it('keeps trailing empty Homes at the shared widget limit and blocks more pastes', () => {
+    const widgets = Array.from({ length: 32 }, (_, index) => ({ ...defaultHomeWidgets[0]!, id: `clock-${index}` }));
+    const homes = normalizeHomeTemplates([
+      { id: 'first', name: 'First', widgets },
+      { id: 'second', name: 'Second', widgets },
+      { id: 'empty', name: 'Empty', widgets: [] },
+    ]);
+    expect(remainingWidgetSlots(homes)).toBe(0);
+    expect(homes[2]).toMatchObject({ id: 'empty', widgets: [] });
+    expect(pasteHomeWidgets(homes, 'empty', widgets)).toMatchObject({ error: expect.stringContaining('64') });
   });
 
   it('only accepts HTTP shortcuts', () => {

@@ -1,4 +1,3 @@
-import type { JSX } from "preact";
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import { ApiError } from "./api";
 import { InlineError } from "./dashboard-ui";
@@ -622,7 +621,7 @@ export function NetworkOperationsPanel({
   );
 
   const submit = async (
-    event: JSX.TargetedSubmitEvent<HTMLFormElement>,
+    event: Event,
   ): Promise<void> => {
     event.preventDefault();
     let spec: FirewallRuleSpec;

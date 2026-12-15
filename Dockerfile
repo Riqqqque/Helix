@@ -1,16 +1,18 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:24-bookworm-slim@sha256:a9f5f7c91a432850b2a8a7797adf5eadb6c733ceed61167806cee7ea7fbc29df AS frontend-build
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-build
 WORKDIR /build
+ENV NODE_OPTIONS=--max-old-space-size=1152 RAYON_NUM_THREADS=2
 COPY frontend/package.json frontend/package-lock.json ./frontend/
 RUN --mount=type=cache,target=/root/.npm \
     cd frontend && npm ci --no-audit --no-fund
 COPY frontend ./frontend
 COPY scripts/precompress-assets.mjs ./scripts/precompress-assets.mjs
-RUN cd frontend && npm run build
+RUN cd frontend && nice -n 10 npm run build
 
-FROM rust:1.88-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0 AS rust-build
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS rust-build
 WORKDIR /build
+ENV CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=2
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
 COPY docs/openapi.json ./docs/openapi.json
@@ -19,7 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \
     find crates -type f -exec touch {} + && \
-    cargo build --locked --release -p helixd -p helixctl -p helix-privd -p helix-terminal && \
+    nice -n 10 cargo build --locked --release -p helixd -p helixctl -p helix-privd -p helix-terminal && \
     install -m 0755 target/release/helixd /tmp/helixd && \
     install -m 0755 target/release/helixctl /tmp/helixctl && \
     install -m 0755 target/release/helix-privd /tmp/helix-privd && \
@@ -41,7 +43,7 @@ COPY --from=rust-build /tmp/helix-privd /helix-privd
 FROM scratch AS terminald
 COPY --from=rust-build /tmp/helix-terminald /helix-terminald
 
-FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS dashboard-layout
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS dashboard-layout
 RUN install -d -m 0755 \
       /layout/app/bin \
       /layout/app/config \
@@ -78,7 +80,7 @@ EXPOSE 8080
 ENTRYPOINT ["/app/bin/helixd"]
 CMD ["--config", "/app/config/helix.toml"]
 
-FROM nginxinc/nginx-unprivileged:stable-alpine@sha256:93722936b82ec8a1178d48448e619226680d2de3706a1640800e186cd5fa7fd3 AS gateway
+FROM nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03 AS gateway
 ARG HELIX_SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.title="Helix LAN gateway" \
       org.opencontainers.image.description="Strict LAN-only reverse-proxy boundary for Helix" \

@@ -23,6 +23,22 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
+## Changes in the 1.14.0 source
+
+The [latest published release](https://github.com/Riqqqque/Helix/releases/latest) determines what
+the standard installer fetches. The source tree can be ahead of that tag.
+Check the installed version before relying on these features.
+
+- [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) adds the Calx server from
+  [calcitemc.com](https://calcitemc.com/), pinned to `nightly-2026-12-14`
+  for new Minecraft Java Edition 26.4 worlds and Modrinth data packs.
+- [Home](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync) separates conflicting edits
+  when space permits and offers an export when sync stalls.
+- Game artwork ships with the dashboard. The [source list](https://github.com/Riqqqque/Helix/blob/main/docs/game-icons.md)
+  identifies the artwork and its sources.
+- [Development and Testing](https://github.com/Riqqqque/Helix/wiki/Development-and-Testing) lists the updated
+  Rust and frontend toolchains.
+
 ## Release history
 
 | Release | Highlights |

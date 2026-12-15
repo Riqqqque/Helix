@@ -110,7 +110,7 @@ The settings live in `hytale.json` in the server folder:
 ## Backups
 
 **Back up now** on a running Hytale server stops it, archives the folder, and
-starts it again. Live backups without a restart are only for Java Minecraft. A
+starts it again. Only JVM Minecraft servers with a responsive console can back up live. A
 Hytale backup includes the world (`universe/`), `mods/`, `config.json`,
 `hytale.json`, the downloader credentials, and `auth.enc`. It leaves out the Files
 trash. See [Backups](https://github.com/Riqqqque/Helix/wiki/Backups) for restore,

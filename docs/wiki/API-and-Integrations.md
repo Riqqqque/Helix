@@ -66,7 +66,7 @@ header, and returns:
 | --- | --- |
 | `schema_version` | `1` |
 | `api_version` | `v1` |
-| `helix_version` | The running Helix version, for example `1.10.0` |
+| `helix_version` | The running Helix version, for example `1.14.0` |
 | `openapi_url` | `/api/v1/openapi.json` |
 | `contract_scope` | `server-management` |
 | `capabilities` | The current session's capabilities |
@@ -76,18 +76,16 @@ header, and returns:
 
 `GET /api/v1/openapi.json` serves the checked-in
 [OpenAPI document](https://github.com/Riqqqque/Helix/blob/main/docs/openapi.json)
-(OpenAPI 3.1.1, contract version `1.0.0`). It also needs a session and the CSRF
+(OpenAPI 3.1.1). Check `info.version` on your host. It also needs a session and the CSRF
 header. Discovery and OpenAPI keep working when the host broker is down, so
 neither is a health check.
 
-The OpenAPI document covers the server-management part of the API: login and
-session, discovery, server inventory, creation, lifecycle, console, files,
-deploy, settings, ports, artwork, marketplace, modpacks, runtime, backups,
-transfers, removal, jobs, server tokens, and the automation endpoints. It
-types the request bodies. Many broker responses are still open objects. Host,
-storage, network, package, hook, Docker, security, terminal, machine, Strand,
-preference and weather routes are not in it yet; they are listed in the
-[Dashboard API Reference](https://github.com/Riqqqque/Helix/wiki/Dashboard-API-Reference).
+The 1.14.0 source describes 173 method and path pairs under `/api/v1`,
+including host, storage, network, Docker, security, terminal, machine,
+Strand and dashboard routes alongside server management. Many broker
+responses remain open objects. Check the [Dashboard API Reference](https://github.com/Riqqqque/Helix/wiki/Dashboard-API-Reference)
+for field names and permissions. Consult the deployed schema when using
+an older installation.
 
 ## Signing in as the owner
 

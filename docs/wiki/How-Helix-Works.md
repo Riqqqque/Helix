@@ -109,15 +109,16 @@ How long Helix waits for a busy server depends on who asked:
 
 ## Staged file changes and deploys
 
-When you change files on a running server, Helix does not write into the live
-folder. Changes wait in a broker-owned store outside the server folder
+The server file API stages changes while the game runs. The dashboard’s
+**Files** tab writes directly, so stop the server before editing there.
+Staged changes wait in a broker-owned store outside the server folder
 (`pending/<server id>`), out of the game's reach. The server page shows how
 many changes are waiting.
 
 A deploy applies them in one job:
 
-1. Optionally back up first. On a running Minecraft server this is a live
-   backup, so players stay online.
+1. Optionally back up first. A live backup requires a running JVM Minecraft
+   server with a working console. Other running servers stop for the backup.
 2. Stop the server.
 3. Install the staged changes.
 4. Start the server and wait until it is ready.
@@ -131,7 +132,7 @@ Details are on
 
 ## Backups
 
-- A **live backup** of a running Minecraft server turns autosave off
+- A **live backup** of an eligible JVM Minecraft server turns autosave off
   (`save-off`), flushes the world (`save-all flush`), archives it, then turns
   autosave back on.
 - **Keep rules** decide how many backups stay: keep the newest N (0 to 50) and

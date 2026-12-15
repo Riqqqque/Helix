@@ -175,9 +175,10 @@ installed on the next start, restart, or **Deploy**. See
 - **Install pigz.** With `/usr/bin/pigz` present, Helix compresses on half the
   CPU cores (at most 8). `sudo apt-get install pigz`. Archives stay normal
   `.tar.gz` files.
-- **Running Minecraft servers back up live.** Helix pauses autosave, flushes
-  the world, archives, and turns autosave back on. If the console does not
-  answer, it stops, backs up, and starts instead. The backup result's `mode` is
+- **Live backups require a running JVM Minecraft server.** Helix pauses
+  autosave, flushes the world, archives it and requests `save-on`. A console
+  timeout before archival can trigger a stopped backup. Calcite and Pumpkin
+  always stop for backups when running. The backup result's `mode` is
   `live`, `stopped`, or `offline`.
 - **Minecraft backups skip** `logs/`, `crash-reports/`, `cache/`,
   `plugins/.paper-remapped/`, and the Files trash.
@@ -293,7 +294,7 @@ untouched.
 ### Which games does it run?
 
 Minecraft (Paper, Purpur, Folia, Leaves, Pufferfish, Fabric, Quilt, Forge,
-NeoForge, Vanilla, Pumpkin, or your own JAR), Hytale, Valheim, V Rising,
+NeoForge, Vanilla, [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite), Pumpkin or your own JAR), Hytale, Valheim, V Rising,
 Terraria and tModLoader, Palworld, Satisfactory, Project Zomboid, 7 Days to Die,
 Rust, Sons of the Forest, Factorio, Don't Starve Together, and Vintage Story.
 See [Servers and Marketplace](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace).

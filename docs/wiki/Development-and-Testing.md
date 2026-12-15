@@ -10,8 +10,9 @@ and [CONTRIBUTING.md](https://github.com/Riqqqque/Helix/blob/main/CONTRIBUTING.m
 
 | Tool | Version | Where it is set |
 | --- | --- | --- |
-| Rust | 1.88 or newer, edition 2024 | `rust-version` in the workspace `Cargo.toml`. There is no `rust-toolchain` file. CI tests both 1.88.0 and current stable. |
-| Node.js | 22.12 or newer for local work; CI uses 24.12.0 | `engines` in `frontend/package.json` |
+| Rust | 1.100 or newer, edition 2024 | `rust-version` in the workspace `Cargo.toml`. The project pins Rust 1.100.1. CI tests both 1.100.1 and current stable. |
+| Node.js | 22.12 or newer for local work; CI uses 24.24.0 | `engines` in `frontend/package.json` |
+| Frontend | Preact 11, TypeScript 6, Vite 8 and Vitest 5 | `frontend/package.json` |
 | npm | The one bundled with your Node.js | `frontend/package-lock.json` |
 | Docker | Any recent engine | Only for container builds and the Linux test image |
 
@@ -59,7 +60,7 @@ docker build --target linux-test .
 ```
 
 It runs fmt, Clippy with `-D warnings`, every test including ignored ones, and
-the server API smoke test, inside `rust:1.88-bookworm`.
+the server API smoke test, inside `rust:1.100.1-bookworm`.
 
 A passing test on a mock is not proof of real systemd, Docker, UFW, APT,
 reboot, or game behavior. Run those checks on a disposable Linux host, and
@@ -140,7 +141,7 @@ Host actions need a running broker; `helixd` finds its socket through the
 
 | Workflow | Runs on | Checks |
 | --- | --- | --- |
-| `ci.yml` | Push to `main`, pull requests, weekly | Rust fmt, build, Clippy, tests on 1.88.0 and stable; Python tests for server discovery, integration clients, Valheim mod transactions, and backup rollback; shell syntax and ShellCheck; PowerShell syntax; `cargo-audit`, `cargo-deny`, and Gitleaks over the tree and full history; frontend lint, typecheck, test, build, `npm audit`; a real systemd install lifecycle of the release bundle on Ubuntu 24.04. |
+| `ci.yml` | Push to `main`, pull requests, weekly | Rust fmt, build, Clippy, tests on 1.100.1 and stable; Python tests for server discovery, integration clients, Valheim mod transactions, and backup rollback; shell syntax and ShellCheck; PowerShell syntax; `cargo-audit`, `cargo-deny`, and Gitleaks over the tree and full history; frontend lint, typecheck, test, build, `npm audit`; a real systemd install lifecycle of the release bundle on Ubuntu 24.04. |
 | `codeql.yml` | Push and schedule | CodeQL analysis. |
 | `installer.yml` | Changes to the installer, compose, Dockerfile, or `deploy/` | Fresh installs on Ubuntu 22.04 and 24.04: broker and containers up, LAN address answers and wrong hosts are refused, owner creation, re-run keeps data, health check, uninstall keeps data. Also installs the latest release with the README command. |
 | `release.yml` | `v*` tags | Builds the source archive and `SHA256SUMS`, publishes the GitHub release, and attests it. |

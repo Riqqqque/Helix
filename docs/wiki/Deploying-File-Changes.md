@@ -131,9 +131,10 @@ The job runs these steps:
 
 1. **Wait its turn.** If another job holds the server, the deploy waits in line
    and its stage says what it is waiting for.
-2. **Back up** (option `backup`, on by default). A running Java Minecraft server
-   is backed up live while players stay online. Other games, Pumpkin, and a
-   Minecraft server whose console does not answer are stopped for the backup. If
+2. **Back up** (option `backup`, on by default). A running JVM Minecraft
+   server with a responsive console can back up live. Calcite, Pumpkin and
+   all other games stop for the backup, as does JVM Minecraft when the
+   console does not answer. If
    the backup fails, nothing is deployed. See
    [Backups](https://github.com/Riqqqque/Helix/wiki/Backups).
 3. **Stop** the server, if it is still running.

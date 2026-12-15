@@ -33,12 +33,12 @@ const readiness = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('native server manager readiness', () => {
-  it('accepts Pumpkin alongside the existing server choices', () => {
+  it.each(['pumpkin', 'calcite'])('accepts %s as native Minecraft software', (software) => {
     expect(parseServerManagerReadiness({
       ...readiness,
-      supported_minecraft_software: ['paper', 'pumpkin'],
-      minecraft_software_catalog: [entry('paper', true), { ...entry('pumpkin', true), kind: 'native_server' }],
-    })).toMatchObject({ supportedMinecraftSoftware: ['paper', 'pumpkin'] });
+      supported_minecraft_software: ['paper', software],
+      minecraft_software_catalog: [entry('paper', true), { ...entry(software, true), kind: 'native_server' }],
+    })).toMatchObject({ supportedMinecraftSoftware: ['paper', software] });
   });
 
   it('keeps known choices usable when a newer broker adds software and classifications', () => {

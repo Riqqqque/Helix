@@ -1,51 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
-  <title id="title">Helix</title>
-  <desc id="desc">Helix local-first Linux host and game-server dashboard.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Helix, a private dashboard for Linux and game servers">
   <defs>
-    <radialGradient id="background" cx="82%" cy="4%" r="105%">
-      <stop offset="0" stop-color="#1b3044"/>
-      <stop offset="0.5" stop-color="#0d1725"/>
-      <stop offset="1" stop-color="#080c14"/>
-    </radialGradient>
-    <linearGradient id="line" x1="0" x2="1">
-      <stop stop-color="#71e6a3" stop-opacity="0"/>
-      <stop offset="0.45" stop-color="#71e6a3" stop-opacity="0.72"/>
-      <stop offset="1" stop-color="#72c9ff" stop-opacity="0"/>
+    <linearGradient id="lid" x2="0.8" y2="1">
+      <stop stop-color="#bcf7ff"/><stop offset="1" stop-color="#5eb5ff"/>
     </linearGradient>
-    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
-      <feGaussianBlur stdDeviation="7" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
+    <linearGradient id="ice">
+      <stop stop-color="#389aff"/><stop offset=".49" stop-color="#3263da"/><stop offset=".6" stop-color="#427bf2"/><stop offset="1" stop-color="#59cdff"/>
+    </linearGradient>
+    <linearGradient id="blue">
+      <stop stop-color="#5877fe"/><stop offset=".49" stop-color="#4742d6"/><stop offset=".6" stop-color="#5856fa"/><stop offset="1" stop-color="#819dff"/>
+    </linearGradient>
+    <linearGradient id="violet">
+      <stop stop-color="#8a56fa"/><stop offset=".49" stop-color="#632ace"/><stop offset=".6" stop-color="#813bf4"/><stop offset="1" stop-color="#b988ff"/>
+    </linearGradient>
+    <path id="tray" d="M24 45 Q24 39 30 37 L73 21 Q80 18 87 21 L130 37 Q136 39 136 45 V54 Q136 60 130 62 L87 78 Q80 81 73 78 L30 62 Q24 60 24 54 Z"/>
+    <path id="lip" d="M25 41 Q26 38 30 37 L34 35.5 L73 50 Q80 53 87 50 L126 35.5 L130 37 Q134 38 135 41 L87 59 Q80 62 73 59 Z"/>
+    <circle id="led" cx="121" cy="53" r="4.4" fill="#0b1128"/>
   </defs>
-
-  <rect width="1280" height="640" fill="url(#background)"/>
-  <circle cx="1090" cy="52" r="310" fill="#72c9ff" opacity="0.035"/>
-  <circle cx="1040" cy="610" r="360" fill="#71e6a3" opacity="0.025"/>
-  <rect x="48" y="48" width="1184" height="544" rx="42" fill="none" stroke="#bed0e2" stroke-opacity="0.13" stroke-width="2"/>
-  <rect x="104" y="118" width="176" height="176" rx="44" fill="#101724" stroke="#bed0e2" stroke-opacity="0.15" stroke-width="2"/>
-
-  <g transform="translate(104 118) rotate(-8 88 88)">
-    <rect x="70" y="31" width="36" height="114" rx="18" transform="rotate(43 88 88)" fill="#71e6a3" filter="url(#glow)"/>
-    <rect x="70" y="31" width="36" height="114" rx="18" transform="rotate(-43 88 88)" fill="#101724" stroke="#71e6a3" stroke-width="4"/>
-    <circle cx="54" cy="54" r="6" fill="#a0f0c1"/>
-    <circle cx="122" cy="122" r="6" fill="#a0f0c1"/>
+  <rect width="1280" height="640" fill="#0c1020"/>
+  <g transform="translate(85 80) scale(3)">
+  <g transform="translate(0 -.5)">
+  <g transform="translate(0 62)">
+    <use href="#tray" fill="url(#violet)"/>
+    <use href="#lip" fill="#c3a2ff"/>
+    <use href="#led"/>
   </g>
-
-  <text x="334" y="188" fill="#8d99aa" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="7">SELF-HOSTED LINUX SERVER DASHBOARD</text>
-  <text x="326" y="294" fill="#f5f7fb" font-family="Segoe UI, Arial, sans-serif" font-size="112" font-weight="800" letter-spacing="13">HELIX</text>
-  <text x="110" y="394" fill="#c8d0dc" font-family="Segoe UI, Arial, sans-serif" font-size="31" font-weight="400">Private host and game-server manager.</text>
-  <text x="110" y="438" fill="#c8d0dc" font-family="Segoe UI, Arial, sans-serif" font-size="31" font-weight="400">Live backups, safe deploys, real Linux controls.</text>
-
-  <rect x="110" y="500" width="210" height="56" rx="28" fill="#71e6a3" fill-opacity="0.10" stroke="#71e6a3" stroke-opacity="0.35"/>
-  <rect x="340" y="500" width="240" height="56" rx="28" fill="#71e6a3" fill-opacity="0.10" stroke="#71e6a3" stroke-opacity="0.35"/>
-  <rect x="600" y="500" width="240" height="56" rx="28" fill="#71e6a3" fill-opacity="0.10" stroke="#71e6a3" stroke-opacity="0.35"/>
-  <rect x="860" y="500" width="220" height="56" rx="28" fill="#71e6a3" fill-opacity="0.10" stroke="#71e6a3" stroke-opacity="0.35"/>
-  <text x="215" y="537" text-anchor="middle" fill="#a0f0c1" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="700" letter-spacing="2">PRIVATE LAN</text>
-  <text x="460" y="537" text-anchor="middle" fill="#a0f0c1" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="700" letter-spacing="2">GAME SERVERS</text>
-  <text x="720" y="537" text-anchor="middle" fill="#a0f0c1" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="700" letter-spacing="2">LIVE BACKUPS</text>
-  <text x="970" y="537" text-anchor="middle" fill="#a0f0c1" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="700" letter-spacing="2">SCOPED API</text>
-  <rect x="104" y="472" width="1072" height="2" fill="url(#line)"/>
+  <g transform="translate(0 31)">
+    <use href="#tray" fill="url(#blue)" stroke="#0c1020" stroke-width="7" paint-order="stroke"/>
+    <use href="#lip" fill="#a2baff"/>
+    <use href="#led"/>
+  </g>
+  <use href="#tray" fill="url(#ice)" stroke="#0c1020" stroke-width="7" paint-order="stroke"/>
+  <path fill="url(#lid)" d="M30 37 L73 21 Q80 18 87 21 L130 37 Q140 41 130 44 L87 60 Q80 63 73 60 L30 44 Q20 41 30 37 Z"/>
+  <use href="#led"/>
+  </g>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="569" y="316" font-size="176" font-weight="700" letter-spacing="-7" fill="#f5f7ff">Helix</text>
+    <text x="580" y="400" font-size="43" font-weight="400" letter-spacing="-.7" fill="#c6d2ed">A private dashboard for Linux</text>
+    <text x="580" y="456" font-size="43" font-weight="400" letter-spacing="-.7" fill="#c6d2ed">and game servers.</text>
+  </g>
 </svg>

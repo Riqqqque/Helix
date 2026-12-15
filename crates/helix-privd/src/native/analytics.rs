@@ -528,7 +528,7 @@ impl NativeManager {
             if let Err(error) = append_line(&path, &format!("{minute} {value}\n")) {
                 eprintln!("helix-privd: could not record a player sample: {error}");
             }
-            if minute % DAY_SECONDS == 0 {
+            if minute.is_multiple_of(DAY_SECONDS) {
                 prune_analytics(&root, minute);
             }
         }

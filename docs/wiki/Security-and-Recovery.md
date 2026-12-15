@@ -9,7 +9,7 @@ and the recovery design in
 [`docs/RECOVERY.md`](https://github.com/Riqqqque/Helix/blob/main/docs/RECOVERY.md).
 
 > [!CAUTION]
-> Helix 1.10 is a private-LAN release. It has not had an independent security
+> Helix is designed for private networks. It has not had an independent security
 > review or a public-network review. Do not expose the dashboard to the
 > internet, and do not let Helix hold the only copy of anything you care about.
 
@@ -224,6 +224,19 @@ machine on a schedule:
 | `/opt/helix/helix.env` | Address, port, and gateway settings |
 
 These contain credentials. Store the copy somewhere private and encrypted.
+
+### Protect Home notes and shortcuts
+
+A [game backup](https://github.com/Riqqqque/Helix/wiki/Backups) covers one game server. For Home layouts,
+notes and shortcuts, take a **dashboard state snapshot** using the command
+below. Check that Home says **Saved to Helix** first. Browser-only edits
+will be missing from that snapshot.
+
+For a portable copy of one layout, open **Home → Homes → Export**. Repeat
+for each Home and keep the files private. Test an export by importing it as
+a separate Home when there is room, then compare its pages and shortcuts.
+See [Home recovery](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync) if a save
+has stalled.
 
 ## Backing up Helix's own state
 

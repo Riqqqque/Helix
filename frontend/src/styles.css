@@ -138,6 +138,7 @@ code {
 }
 .helix-brand {
   display: flex;
+  gap: 10px;
   align-items: center;
   justify-content: center;
   height: 34px;
@@ -150,74 +151,6 @@ code {
 .helix-brand span {
   line-height: 1;
   margin-right: -0.19em;
-}
-.helix-mark,
-.brand__mark {
-  position: relative;
-  width: 25px;
-  height: 25px;
-  display: inline-block;
-  flex: 0 0 auto;
-}
-.helix-mark::before,
-.helix-mark::after,
-.helix-mark span,
-.brand__mark::before,
-.brand__mark::after,
-.brand__mark span {
-  content: "";
-  position: absolute;
-  display: block;
-  width: 5px;
-  height: 17px;
-  border: 2px solid var(--accent);
-  border-radius: 9px;
-  transform: rotate(30deg);
-}
-.helix-mark::before,
-.brand__mark::before {
-  left: 5px;
-  top: 1px;
-}
-.helix-mark::after,
-.brand__mark::after {
-  right: 4px;
-  bottom: 1px;
-}
-.helix-mark span:first-child,
-.brand__mark span:first-child {
-  width: 12px;
-  height: 2px;
-  border: 0;
-  border-radius: 0;
-  background: var(--accent);
-  transform: rotate(-29deg);
-  left: 6px;
-  top: 8px;
-}
-.helix-mark span:last-child,
-.brand__mark span:last-child {
-  width: 12px;
-  height: 2px;
-  border: 0;
-  border-radius: 0;
-  background: var(--accent);
-  transform: rotate(-29deg);
-  left: 7px;
-  top: 15px;
-}
-img.helix-mark,
-.helix-mark--image {
-  width: 25px;
-  height: 25px;
-  object-fit: contain;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-strong));
-}
-img.helix-mark::before,
-img.helix-mark::after {
-  content: none;
-  display: none;
 }
 .dashboard-shell.is-home-focus {
   grid-template-columns: minmax(0, 1fr);
@@ -500,6 +433,9 @@ img.helix-mark::after {
   right: 0;
   z-index: 40;
   width: min(360px, calc(100vw - 32px));
+  max-height: calc(100dvh - 150px - env(safe-area-inset-bottom));
+  overflow: auto;
+  overflow-wrap: anywhere;
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -570,6 +506,7 @@ img.helix-mark::after {
 }
 .account-name {
   max-width: 140px;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 12px;
@@ -621,6 +558,7 @@ img.helix-mark::after {
   min-width: 210px;
 }
 .account-detail {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -4972,7 +4910,15 @@ textarea:focus {
 .home-local-note > svg {
   color: var(--accent);
 }
-.home-local-note--local > svg {
+.home-local-note--local,
+.home-local-note--conflict {
+  flex-wrap: wrap;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--text);
+}
+.home-local-note--local > svg,
+.home-local-note--conflict > svg {
   color: var(--warning);
 }
 .home-local-note--saving > svg,
@@ -5788,6 +5734,11 @@ textarea:focus {
 .home-note-workspace .home-note-editor {
   flex: 1;
 }
+.home-note-workspace [role="alert"] {
+  padding: 6px 12px;
+  color: var(--warning);
+  font-size: 11px;
+}
 .home-shortcut-editor {
   min-height: 0;
   display: grid;
@@ -6061,10 +6012,13 @@ textarea:focus {
 .settings-sync-state--saving > svg {
   animation: spin 0.8s linear infinite;
 }
-.settings-sync-state--local {
+.settings-sync-state--local,
+.settings-sync-state--conflict {
+  font-size: 12px;
   border-color: color-mix(in srgb, var(--warning) 34%, var(--line));
 }
-.settings-sync-state--local > svg {
+.settings-sync-state--local > svg,
+.settings-sync-state--conflict > svg {
   color: var(--warning);
 }
 .settings-page-grid {
@@ -7828,6 +7782,15 @@ textarea:focus {
     height: 58px;
     padding: 0 16px;
   }
+  .topbar .notifications-wrap,
+  .topbar .menu-wrap {
+    position: static;
+  }
+  .topbar .notifications-menu,
+  .topbar .pop-menu {
+    right: 16px;
+    max-width: calc(100vw - 32px);
+  }
   .last-update {
     display: none;
   }
@@ -7993,6 +7956,9 @@ textarea:focus {
   .topbar-title > span,
   .topbar-title > svg {
     display: none;
+  }
+  .account-name {
+    max-width: clamp(36px, 100vw - 268px, 140px);
   }
   .metrics-strip,
   .disk-map,

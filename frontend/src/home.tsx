@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentType } from 'preact';
+import type { PreferenceSyncStatus } from './use-dashboard-preferences';
 import { serverIsLive, serverStatusSummary, serverStatusTone, type HostInventory, type ManagedServer } from './control-api';
 import { calculatePercent, formatBytes, formatDuration, formatPercent } from './format';
 import {
@@ -16,11 +17,16 @@ import {
   homeShortcutUrls,
   importHomeTemplate,
   importHomarrOntoHome,
+  MAX_HOME_TEMPLATES,
+  MAX_NOTE_TEXT_CHARACTERS,
+  MAX_TOTAL_WIDGETS,
+  MAX_WIDGETS_PER_HOME,
   newHomarrShortcuts,
   normalizeShortcutUrl,
   parseGlobeWidgetConfiguration,
   parseNoteWidgetConfiguration,
   parseWeatherWidgetConfiguration,
+  remainingWidgetSlots,
   serializeGlobeWidgetConfiguration,
   serializeNoteWidgetConfiguration,
   serializeWeatherWidgetConfiguration,
@@ -51,7 +57,6 @@ import { getHomarrCatalog, type HomarrWidgetCandidate } from './docker-api';
 import { shortcutIconUrl, shortcutLetter } from './shortcut-icons';
 import { Sparkline } from './dashboard-ui';
 import { Icon, type IconName } from './icons';
-import { InfoTip } from './info-tip';
 import type { SystemOverview } from './types';
 import { getWeatherForecast, type WeatherForecast } from './weather-api';
 import { StrandFrame } from './strand-frame';
@@ -70,7 +75,7 @@ export interface HomePageProps extends HomeLiveData {
   displayName: string;
   templates: HomeTemplate[];
   activeHomeId: string;
-  syncStatus: 'loading' | 'synced' | 'saving' | 'local';
+  syncStatus: PreferenceSyncStatus;
   homeFocus: boolean;
   canManageDocker: boolean;
   onHomeChange: (templates: HomeTemplate[], activeHomeId: string) => void;
@@ -171,7 +176,11 @@ function WidgetToolbar({
       <button type="button" onClick={onSettings} aria-label={`Open ${widget.title} settings`} title="Widget settings">
         <Icon name="settings" size={14} />
       </button>
-      <button class="is-danger" type="button" onClick={onRemove} aria-label={`Remove ${widget.title}`} title="Remove widget">
+      <button class="is-danger" type="button" onClick={() => {
+        if (widget.kind === 'note' && !window.confirm(`Delete “${widget.title}” and all its note pages from this Home?`)) return;
+        if (widget.kind === 'shortcut' && !window.confirm(`Remove the “${widget.title}” shortcut from this Home?`)) return;
+        onRemove();
+      }} aria-label={`Remove ${widget.title}`} title="Remove widget">
         <Icon name="trash" size={14} />
       </button>
     </div>
@@ -344,19 +353,37 @@ function StorageWidget({ inventory }: Pick<HomePageProps, 'inventory'>) {
   );
 }
 
+// Clearing a name while typing must not submit a blank Home or page.
+function NameInput({ value, onName }: { value: string; onName: (name: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return <input value={draft ?? value} maxLength={48} onInput={(event) => {
+    const name = event.currentTarget.value;
+    setDraft(name);
+    if (name.trim()) onName(name.trim());
+  }} onBlur={() => setDraft(null)} />;
+}
+
 function NoteWidget({ widget, editing, onChange }: {
   widget: HomeWidget;
   editing: boolean;
   onChange: (patch: Partial<HomeWidget>) => void;
 }) {
   const configuration = useMemo(() => parseNoteWidgetConfiguration(widget.content), [widget.content]);
+  const [error, setError] = useState<string | null>(null);
   const activePage = configuration.pages.find((page) => page.id === configuration.activePageId)
     ?? configuration.pages[0]!;
-  const save = (next: NoteWidgetConfiguration): void => {
-    onChange({ content: serializeNoteWidgetConfiguration(next) });
+  const save = (next: NoteWidgetConfiguration): boolean => {
+    const content = serializeNoteWidgetConfiguration(next);
+    if (content === null) {
+      setError('Edit too large. The previous note was kept. Split the text into another widget.');
+      return false;
+    }
+    setError(null);
+    onChange({ content });
+    return true;
   };
-  const updatePage = (patch: Partial<typeof activePage>): void => {
-    save({
+  const updatePage = (patch: Partial<typeof activePage>): boolean => {
+    return save({
       ...configuration,
       pages: configuration.pages.map((page) => page.id === activePage.id ? { ...page, ...patch } : page),
     });
@@ -369,6 +396,7 @@ function NoteWidget({ widget, editing, onChange }: {
   };
   const removePage = (): void => {
     if (configuration.pages.length <= 1) return;
+    if (!window.confirm(`Delete the page “${activePage.title}” and its text?`)) return;
     const pages = configuration.pages.filter((page) => page.id !== activePage.id);
     save({ ...configuration, activePageId: pages[0]!.id, pages });
   };
@@ -376,7 +404,7 @@ function NoteWidget({ widget, editing, onChange }: {
   const otherContentCharacters = configuration.pages
     .filter((page) => page.id !== activePage.id)
     .reduce((total, page) => total + Array.from(page.content).length, 0);
-  const activePageLimit = Math.max(0, 7_000 - otherContentCharacters);
+  const activePageLimit = Math.max(0, MAX_NOTE_TEXT_CHARACTERS - otherContentCharacters);
 
   return (
     <div class="home-note-workspace">
@@ -384,9 +412,16 @@ function NoteWidget({ widget, editing, onChange }: {
         {configuration.pages.map((page) => <button key={page.id} class={page.id === activePage.id ? 'is-active' : ''} type="button" role="tab" aria-selected={page.id === activePage.id} onClick={() => save({ ...configuration, activePageId: page.id })}>{page.title}</button>)}
         {editing && <button type="button" disabled={configuration.pages.length >= 8} onClick={addPage} title="Add note page"><Icon name="plus" size={13} /></button>}
       </div>
-      {editing && <div class="home-note-page-settings"><label><span>Page name</span><input value={activePage.title} maxLength={48} onInput={(event) => updatePage({ title: event.currentTarget.value.trimStart() })} /></label><button class="button button--danger-quiet" type="button" disabled={configuration.pages.length <= 1} onClick={removePage}><Icon name="trash" size={13} />Remove page</button></div>}
+      {editing && <div class="home-note-page-settings"><label><span>Page name</span><NameInput key={activePage.id} value={activePage.title} onName={(title) => updatePage({ title })} /></label><button class="button button--danger-quiet" type="button" disabled={configuration.pages.length <= 1} onClick={removePage}><Icon name="trash" size={13} />Remove page</button></div>}
+      {error !== null && <small role="alert">{error}</small>}
       {canEditContent
-        ? <textarea class="home-note-editor" value={activePage.content} maxLength={activePageLimit} placeholder="Write a note…" onInput={(event) => updatePage({ content: event.currentTarget.value })} />
+        ? <textarea class="home-note-editor" aria-label={activePage.title} value={activePage.content} placeholder="Write a note…" onInput={(event) => {
+          const content = event.currentTarget.value;
+          if (content.length > activePageLimit && (content.length > activePageLimit * 2 || Array.from(content).length > activePageLimit)) {
+            setError('This widget holds 7,000 characters across all pages. The previous note was kept.');
+            event.currentTarget.value = activePage.content;
+          } else if (!updatePage({ content })) event.currentTarget.value = activePage.content;
+        }} />
         : <p class={`home-note${activePage.content.trim().length === 0 ? ' is-empty' : ''}`}>{activePage.content.trim() || 'No note yet. Open widget settings to allow quick editing.'}</p>}
     </div>
   );
@@ -579,6 +614,7 @@ function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, onCopyTo
   onClose: () => void;
 }) {
   const note = widget.kind === 'note' ? parseNoteWidgetConfiguration(widget.content) : null;
+  const [noteError, setNoteError] = useState(false);
   const min = minimumSpan(widget.kind);
   const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
   return (
@@ -609,7 +645,13 @@ function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, onCopyTo
           </label>
         )}
       </div>
-      {note !== null && <label class="home-widget-toggle"><input class="toggle-input" type="checkbox" checked={note.editableOutsideLayout} onChange={(event) => onChange({ content: serializeNoteWidgetConfiguration({ ...note, editableOutsideLayout: event.currentTarget.checked }) })} /><span><strong>Quick editing</strong><small>Allow this note to be edited without turning on layout mode.</small></span></label>}
+      {note !== null && <label class="home-widget-toggle"><input class="toggle-input" type="checkbox" checked={note.editableOutsideLayout} onChange={(event) => {
+        const content = serializeNoteWidgetConfiguration({ ...note, editableOutsideLayout: event.currentTarget.checked });
+        setNoteError(content === null);
+        if (content !== null) onChange({ content });
+        else event.currentTarget.checked = note.editableOutsideLayout;
+      }} /><span><strong>Quick editing</strong><small>Allow this note to be edited without turning on layout mode.</small></span></label>}
+      {noteError && <small role="alert">This note is too large to change the setting. The original was kept.</small>}
       {widget.kind === 'globe' && (() => {
         const globe = parseGlobeWidgetConfiguration(widget.content);
         return (
@@ -633,6 +675,16 @@ function downloadHomeTemplate(template: HomeTemplate): void {
   window.setTimeout(() => URL.revokeObjectURL(href), 0);
 }
 
+// File and clipboard reads can finish after another edit, a Home switch or navigation.
+function useCurrentHome(templates: HomeTemplate[], activeHomeId: string): () => boolean {
+  const current = useRef<{ templates: HomeTemplate[]; activeHomeId: string } | null>(null);
+  useLayoutEffect(() => {
+    current.current = { templates, activeHomeId };
+    return () => { current.current = null; };
+  }, [templates, activeHomeId]);
+  return () => current.current?.templates === templates && current.current.activeHomeId === activeHomeId;
+}
+
 function HomeTemplatePanel({ templates, activeHomeId, onHomeChange, onClose }: {
   templates: HomeTemplate[];
   activeHomeId: string;
@@ -640,42 +692,53 @@ function HomeTemplatePanel({ templates, activeHomeId, onHomeChange, onClose }: {
   onClose: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const active = templates.find((template) => template.id === activeHomeId) ?? templates[0]!;
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const confirmDelete = deleteId === active.id;
+  const isCurrent = useCurrentHome(templates, activeHomeId);
   const update = (patch: Partial<HomeTemplate>): void => onHomeChange(
     templates.map((template) => template.id === active.id ? { ...template, ...patch } : template), active.id,
   );
   const duplicate = (): void => {
-    if (templates.length >= 8) return;
+    if (templates.length >= MAX_HOME_TEMPLATES) return;
+    if (active.widgets.length > remainingWidgetSlots(templates)) {
+      setError(`Duplicating this Home would exceed the ${MAX_TOTAL_WIDGETS}-widget limit across Homes.`);
+      return;
+    }
     const id = `home-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const copy: HomeTemplate = {
       ...active,
       id,
-      name: `${active.name} copy`.slice(0, 48),
+      name: `${Array.from(active.name).slice(0, 43).join('')} copy`,
       widgets: active.widgets.map((widget, index) => ({ ...widget, id: `${widget.kind}-${Date.now().toString(36)}-${index.toString(36)}` })),
     };
     onHomeChange([...templates, copy], id);
   };
   const create = (): void => {
-    if (templates.length >= 8) return;
+    if (templates.length >= MAX_HOME_TEMPLATES) return;
     const id = `home-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     onHomeChange([...templates, { id, name: `Home ${templates.length + 1}`, accent: active.accent, widgets: [] }], id);
   };
   const remove = (): void => {
-    if (templates.length <= 1 || !confirmDelete) {
-      setConfirmDelete(true);
+    if (templates.length <= 1) return;
+    if (!confirmDelete) {
+      setDeleteId(active.id);
       return;
     }
     const remaining = templates.filter((template) => template.id !== active.id);
     onHomeChange(remaining, remaining[0]!.id);
-    setConfirmDelete(false);
+    setDeleteId(null);
   };
   const importFile = async (file: File | undefined): Promise<void> => {
-    if (file === undefined || templates.length >= 8) return;
+    if (file === undefined || templates.length >= MAX_HOME_TEMPLATES) return;
     setError(null);
     try {
       if (file.size > 70_000) throw new Error('Template files must be 70 KB or smaller.');
       const imported = importHomeTemplate(await file.text());
+      if (!isCurrent()) throw new Error('Homes changed while reading the file. Import it again.');
+      if (imported.widgets.length > remainingWidgetSlots(templates)) {
+        throw new Error(`Importing this Home would exceed the ${MAX_TOTAL_WIDGETS}-widget limit across Homes.`);
+      }
       onHomeChange([...templates, imported], imported.id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Template could not be imported.');
@@ -685,15 +748,15 @@ function HomeTemplatePanel({ templates, activeHomeId, onHomeChange, onClose }: {
   return (
     <section class="home-template-panel" aria-label="Home templates">
       <div class="home-template-panel__head"><div><strong>Homes</strong><span>Switch workspaces or share a layout as a file.</span></div><button type="button" onClick={onClose} aria-label="Close Home templates"><Icon name="close" size={15} /></button></div>
-      <div class="home-template-tabs">{templates.map((template) => <button key={template.id} class={template.id === active.id ? 'is-active' : ''} type="button" onClick={() => { onHomeChange(templates, template.id); setConfirmDelete(false); }}><span style={{ background: template.accent }} /><strong>{template.name}</strong><small>{template.widgets.length} widget{template.widgets.length === 1 ? '' : 's'}</small></button>)}</div>
+      <div class="home-template-tabs">{templates.map((template) => <button key={template.id} class={template.id === active.id ? 'is-active' : ''} type="button" onClick={() => { onHomeChange(templates, template.id); setDeleteId(null); }}><span style={{ background: template.accent }} /><strong>{template.name}</strong><small>{template.widgets.length} widget{template.widgets.length === 1 ? '' : 's'}</small></button>)}</div>
       <div class="home-template-editor">
-        <label><span>Name</span><input value={active.name} maxLength={48} onInput={(event) => update({ name: event.currentTarget.value.trimStart() })} /></label>
+        <label><span>Name</span><NameInput key={active.id} value={active.name} onName={(name) => update({ name })} /></label>
         <label><span>Home accent</span><input type="color" value={active.accent} onInput={(event) => update({ accent: event.currentTarget.value.toLowerCase() })} /></label>
-        <div class="home-template-actions"><button class="button button--quiet" type="button" disabled={templates.length >= 8} onClick={create}><Icon name="plus" size={14} />New blank</button><button class="button button--quiet" type="button" disabled={templates.length >= 8} onClick={duplicate}><Icon name="file" size={14} />Duplicate</button><button class="button button--quiet" type="button" onClick={() => downloadHomeTemplate(active)}><Icon name="update" size={14} />Export</button><label class={`button button--quiet${templates.length >= 8 ? ' is-disabled' : ''}`}><Icon name="backup" size={14} />Import<input type="file" accept="application/json,.json,.helix-home.json" disabled={templates.length >= 8} onChange={(event) => void importFile(event.currentTarget.files?.[0])} /></label></div>
-        <div class="home-template-delete"><button class="button button--danger-quiet" type="button" disabled={templates.length <= 1} onClick={remove}><Icon name="trash" size={14} />{confirmDelete ? `Delete ${active.name}` : 'Delete Home'}</button>{confirmDelete && <button class="button button--quiet" type="button" onClick={() => setConfirmDelete(false)}>Keep it</button>}</div>
+        <div class="home-template-actions"><button class="button button--quiet" type="button" disabled={templates.length >= MAX_HOME_TEMPLATES} onClick={create}><Icon name="plus" size={14} />New blank</button><button class="button button--quiet" type="button" disabled={templates.length >= MAX_HOME_TEMPLATES} onClick={duplicate}><Icon name="file" size={14} />Duplicate</button><button class="button button--quiet" type="button" onClick={() => downloadHomeTemplate(active)}><Icon name="update" size={14} />Export</button><label class={`button button--quiet${templates.length >= MAX_HOME_TEMPLATES ? ' is-disabled' : ''}`}><Icon name="backup" size={14} />Import<input type="file" accept="application/json,.json,.helix-home.json" disabled={templates.length >= MAX_HOME_TEMPLATES} onChange={(event) => void importFile(event.currentTarget.files?.[0])} /></label></div>
+        <div class="home-template-delete"><button class="button button--danger-quiet" type="button" disabled={templates.length <= 1} onClick={remove}><Icon name="trash" size={14} />{confirmDelete ? `Delete ${active.name}` : 'Delete Home'}</button>{confirmDelete && <button class="button button--quiet" type="button" onClick={() => setDeleteId(null)}>Keep it</button>}</div>
       </div>
       {error !== null && <div class="settings-form-error" role="alert"><Icon name="warning" size={14} />{error}</div>}
-      <small class="home-template-safety"><Icon name="backup" size={13} />Homes, notes, colors, and widget settings are saved in Helix’s backed-up state database. Export adds a portable copy.</small>
+      <small class="home-template-safety"><Icon name="backup" size={13} />Export saves a copy of this Home, including its notes and shortcuts. Keep the file private.</small>
     </section>
   );
 }
@@ -731,8 +794,9 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
   const copyFlash = useCopyFlash();
   const [copiedSource, setCopiedSource] = useState<string | null>(null);
   const activeTemplate = templates.find((template) => template.id === activeHomeId) ?? templates[0]!;
+  const isCurrent = useCurrentHome(templates, activeHomeId);
   const widgets = activeTemplate.widgets;
-  const existingShortcutUrls = homeShortcutUrls(widgets);
+  const existingShortcutUrls = useMemo(() => homeShortcutUrls(widgets), [widgets]);
   const otherHomes = templates.filter((template) => template.id !== activeTemplate.id);
 
   const changeWidgets = (update: (current: HomeWidget[]) => HomeWidget[]): void => {
@@ -746,12 +810,23 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
     changeWidgets((current) => current.map((widget) => widget.id === id ? { ...widget, ...patch } : widget));
   };
   const addWidget = (kind: HomeWidgetKind): void => {
+    if (widgets.length >= MAX_WIDGETS_PER_HOME || remainingWidgetSlots(templates) <= 0) {
+      setLayoutNotice(`Widget limit reached. Each Home holds ${MAX_WIDGETS_PER_HOME} widgets, with ${MAX_TOTAL_WIDGETS} across all Homes.`);
+      setAdding(false);
+      return;
+    }
     changeWidgets((current) => [...current, makeWidget(kind)]);
     setAdding(false);
   };
   const layout = useMemo(() => resolveLayout(widgets), [widgets]);
   const items = preview ?? layout;
-  const rectFor = (id: string): GridItem | undefined => items.find((item) => item.id === id);
+  const positions = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
+  const rectFor = (id: string): GridItem | undefined => positions.get(id);
+  const orderedWidgets = useMemo(() => [...widgets].sort((a, b) => {
+    const ra = positions.get(a.id);
+    const rb = positions.get(b.id);
+    return ra === undefined || rb === undefined ? 0 : ra.y - rb.y || ra.x - rb.x;
+  }), [widgets, positions]);
   const stacked = gridWidth > 0 && gridWidth < 720;
   const commitLayout = (next: GridItem[]): void => {
     changeWidgets((current) => applyLayout(current, next));
@@ -866,7 +941,7 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
   const rememberClipboard = (copied: HomeWidget[]): void => {
     saveWidgetClipboard(copied);
     try {
-      void navigator.clipboard?.writeText(exportHomeWidgetsClipboard(copied));
+      void navigator.clipboard?.writeText(exportHomeWidgetsClipboard(copied)).catch(() => undefined);
     } catch {
       // LAN HTTP often blocks the clipboard API; the in-browser copy still works.
     }
@@ -906,6 +981,10 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
     } catch {
       // Use the in-browser copy when the system clipboard is blocked.
     }
+    if (!isCurrent()) {
+      setLayoutNotice('Homes changed while reading the clipboard. Paste again.');
+      return;
+    }
     if (incoming.length === 0) {
       setLayoutNotice('Copy a widget first.');
       return;
@@ -918,15 +997,12 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const target = event.target;
       if (target instanceof HTMLElement && /^(?:INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
-      if (event.key === 'a' || event.key === 'A') {
-        event.preventDefault();
-        copyWidgets(widgets, 'all');
-        return;
-      }
       if (event.key === 'c' || event.key === 'C') {
+        if (window.getSelection()?.toString()) return;
         const widget = widgets.find((item) => item.id === selectedWidgetId);
+        if (widget === undefined) return;
         event.preventDefault();
-        copyWidgets(widget === undefined ? widgets : [widget], widget === undefined ? 'all' : 'selection');
+        copyWidgets([widget]);
         return;
       }
       if (event.key === 'v' || event.key === 'V') {
@@ -1018,8 +1094,7 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
                   if (homeId.length === 0) return;
                   const incoming = readWidgetClipboard();
                   if (incoming.length === 0) {
-                    copyWidgets(widgets, 'all');
-                    applyPaste(widgets, homeId);
+                    setLayoutNotice('Copy a widget first.');
                     return;
                   }
                   applyPaste(incoming, homeId);
@@ -1035,7 +1110,13 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
           <button class={`button${editing ? ' button--primary' : ''}`} type="button" aria-pressed={editing} onClick={() => { if (!editing && widgets.some((widget) => widget.layout === undefined)) commitLayout(layout); setEditing((value) => !value); setAdding(false); setSettingsWidgetId(null); setSelectedWidgetId(null); finishDrag(); }}><Icon name={editing ? 'check' : 'edit'} size={15} />{editing ? 'Done editing' : 'Edit layout'}</button>
         </div>
       </div>
-      <div class={`home-local-note home-local-note--${syncStatus}`}><Icon name={syncStatus === 'synced' ? 'check' : syncStatus === 'local' ? 'warning' : 'refresh'} size={14} /><span>{syncStatus === 'synced' ? 'Layout synced through Helix' : syncStatus === 'saving' ? 'Saving layout…' : syncStatus === 'loading' ? 'Loading your layout…' : 'Using this browser’s saved copy'}</span><InfoTip text={syncStatus === 'local' ? 'Changes remain in this browser and retry automatically.' : 'This layout follows the owner account across browsers, with a local fallback.'} /></div>
+      <div class={`home-local-note home-local-note--${syncStatus}`} role="status">
+        <Icon name={syncStatus === 'synced' ? 'check' : syncStatus === 'local' || syncStatus === 'conflict' ? 'warning' : 'refresh'} size={14} />
+        <span>{syncStatus === 'synced' ? 'Saved to Helix' : syncStatus === 'saving' ? 'Saving…' : syncStatus === 'loading' ? 'Loading your layout…'
+          : syncStatus === 'conflict' ? 'Home sync paused. Export your edits, then free space for both copies.'
+          : 'Changes haven’t synced. Export important edits before closing this tab.'}</span>
+        {(syncStatus === 'local' || syncStatus === 'conflict') && <button class="button button--quiet" type="button" onClick={() => downloadHomeTemplate(activeTemplate)}>Export this Home</button>}
+      </div>
       {templatesOpen && <HomeTemplatePanel templates={templates} activeHomeId={activeTemplate.id} onHomeChange={onHomeChange} onClose={() => setTemplatesOpen(false)} />}
       {editing && homarrOpen && (
         <section class="home-widget-catalog home-homarr-catalog" aria-label="Import Homarr shortcuts">
@@ -1088,7 +1169,7 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
         const widget = widgets.find((item) => item.id === settingsWidgetId);
         const rect = rectFor(settingsWidgetId);
         if (widget === undefined || rect === undefined) return null;
-        return <WidgetSettings widget={widget} rect={rect} otherHomes={otherHomes} onChange={(patch) => updateWidget(widget.id, patch)} onResize={(span) => setWidgetRect(widget.id, { x: rect.x, y: rect.y, ...span })} onCopyToHome={(homeId) => { setSelectedWidgetId(widget.id); rememberClipboard([widget]); applyPaste([widget], homeId); }} onClose={() => setSettingsWidgetId(null)} />;
+        return <WidgetSettings key={widget.id} widget={widget} rect={rect} otherHomes={otherHomes} onChange={(patch) => updateWidget(widget.id, patch)} onResize={(span) => setWidgetRect(widget.id, { x: rect.x, y: rect.y, ...span })} onCopyToHome={(homeId) => { setSelectedWidgetId(widget.id); applyPaste([widget], homeId); }} onClose={() => setSettingsWidgetId(null)} />;
       })()}
       {layoutNotice !== null && <div class="home-layout-notice" role="status"><Icon name="check" size={14} /><span>{layoutNotice}</span></div>}
       <section
@@ -1103,11 +1184,7 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
           const box = cellToPixels(target, gridWidth);
           return <div class="home-grid__placeholder" aria-hidden="true" style={{ transform: `translate(${box.left}px, ${box.top}px)`, width: `${box.width}px`, height: `${box.height}px` }} />;
         })()}
-        {[...widgets].sort((a, b) => {
-          const ra = rectFor(a.id);
-          const rb = rectFor(b.id);
-          return ra === undefined || rb === undefined ? 0 : ra.y - rb.y || ra.x - rb.x;
-        }).map((widget) => {
+        {orderedWidgets.map((widget) => {
           const rect = rectFor(widget.id);
           const dragging = floating?.id === widget.id;
           const box = rect === undefined || gridWidth === 0 ? null : cellToPixels(rect, gridWidth);

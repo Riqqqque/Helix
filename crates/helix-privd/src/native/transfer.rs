@@ -102,6 +102,7 @@ enum Family {
     Vanilla,
     Custom,
     Pumpkin,
+    Calcite,
 }
 
 fn family(software: MinecraftSoftware) -> Family {
@@ -117,6 +118,7 @@ fn family(software: MinecraftSoftware) -> Family {
         MinecraftSoftware::Vanilla => Family::Vanilla,
         MinecraftSoftware::Custom => Family::Custom,
         MinecraftSoftware::Pumpkin => Family::Pumpkin,
+        MinecraftSoftware::Calcite => Family::Calcite,
     }
 }
 
@@ -149,6 +151,12 @@ fn compatibility(
         return (errors, warnings);
     }
     let (from, to) = (family(source.software), family(target.software));
+    if from == Family::Calcite || to == Family::Calcite {
+        errors.push(
+            "Calcite nightly is isolated from transfers to protect existing worlds.".to_owned(),
+        );
+        return (errors, warnings);
+    }
     if from == Family::Pumpkin || to == Family::Pumpkin {
         errors.push(
             "Pumpkin servers use their own plugin format and cannot take part in a transfer"

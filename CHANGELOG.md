@@ -4,6 +4,36 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.14.0 - 2026-12-14
+
+### Home and recovery
+
+- Home keeps local drafts when another tab saves a newer layout. A stale
+  save now returns a conflict so it cannot silently replace the newer copy.
+- Preserve large notes during serialization, confirm deletion, and avoid
+  writing to the system clipboard when selecting widgets.
+- Stop a managed update if the dashboard state snapshot fails. Keep a
+  separate, restore-tested backup before updating from an older broker.
+
+### Game servers
+
+- Create an experimental [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite)
+  server for Minecraft Java Edition 26.4 with the official Calx image pinned
+  to the December 14 nightly. Use a fresh world. Migration is disabled.
+- Install compatible Modrinth ZIP data packs while Calcite is stopped.
+  Helix checks file hashes, paths and pack metadata. Native plugin
+  installation remains manual.
+- Use local game icons by default and keep manually selected artwork.
+
+### Dashboard and maintenance
+
+- Refresh the dashboard mark, mobile menus and connection status. Reduce
+  repeated reads of Home drafts and repeated layout work.
+- Update the Rust toolchain to 1.100.1, the Node 24 build environment,
+  container images, dashboard dependencies, API schema and CI checks.
+- Keep existing password hashes usable through the Argon2 upgrade and
+  reject unknown game identifiers during server discovery.
+
 ## 1.13.0 - 2026-11-02
 
 ### Added

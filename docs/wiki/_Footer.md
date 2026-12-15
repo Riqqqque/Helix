@@ -1,1 +1,3 @@
-Helix is a private-LAN release licensed under AGPL-3.0-or-later. Found a mistake on this page? [Open an issue](https://github.com/Riqqqque/Helix/issues/new/choose) or edit [`docs/wiki`](https://github.com/Riqqqque/Helix/tree/main/docs/wiki) in the repository; the wiki is published from there.
+[Wiki home](https://github.com/Riqqqque/Helix/wiki/Home) · [Latest release](https://github.com/Riqqqque/Helix/releases/latest) · [Troubleshooting](https://github.com/Riqqqque/Helix/wiki/Troubleshooting-and-FAQ) · [Report a security issue privately](https://github.com/Riqqqque/Helix/security/advisories/new)
+
+Helix runs on private networks. [AGPL-3.0-or-later](https://github.com/Riqqqque/Helix/blob/main/LICENSE) · [Documentation source](https://github.com/Riqqqque/Helix/tree/main/docs/wiki)

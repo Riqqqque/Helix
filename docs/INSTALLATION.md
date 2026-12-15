@@ -19,7 +19,7 @@ questions, compiles this checkout, then uses sudo to install that same unsigned
 `helixd` package on loopback. If 8080 is already taken it offers another
 loopback port (`--port` / `--listen` also work). Missing compiler tools print
 apt, dnf/yum, zypper, pacman, apk, or emerge commands; `--install-deps` or a
-yes answer installs those packages. Rust 1.88+ and Node.js 22.12+ are still
+yes answer installs those packages. Rust 1.100+ and Node.js 22.12+ are still
 required for the compile; the wizard can install Rust through rustup. The
 script does not install `helix-privd`. Debian/Ubuntu, Fedora/RHEL-family
 (including Amazon Linux and Rocky), openSUSE, Arch, Gentoo (systemd), and

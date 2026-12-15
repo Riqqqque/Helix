@@ -3,8 +3,26 @@ import { describe, expect, it } from 'vitest';
 import { GameMark, gameMarkForSoftware } from './game-marks';
 
 describe('game marks', () => {
+  it('uses local icons for every game and respects the server kind over a software label', () => {
+    for (const game of [
+      'minecraft', 'vrising', 'valheim', 'terraria', 'palworld', 'satisfactory',
+      'project_zomboid', 'seven_days_to_die', 'rust', 'sons_of_the_forest',
+      'factorio', 'dont_starve_together', 'vintage_story', 'hytale',
+    ] as const) {
+      expect(gameMarkForSoftware('Valheim', game)).toBe(game);
+      const extension = ['minecraft', 'vintage_story', 'hytale'].includes(game) ? 'png' : 'jpg';
+      const markup = render(<GameMark game={game} size={32} />);
+      expect(markup).toContain(`src="/game-icons/${game}.${extension}"`);
+      expect(markup).toContain('width="32"');
+      expect(markup).toContain('height="32"');
+      expect(markup).toContain('aria-hidden="true"');
+    }
+    expect(gameMarkForSoftware('Unknown', 'constructor')).toBeNull();
+  });
+
   it('maps Minecraft and V Rising software to distinct marks', () => {
     expect(gameMarkForSoftware('Paper', 'minecraft')).toBe('minecraft');
+    expect(gameMarkForSoftware('Calcite')).toBe('minecraft');
     expect(gameMarkForSoftware('Leaves')).toBe('minecraft');
     expect(gameMarkForSoftware('V Rising', 'vrising')).toBe('vrising');
     expect(render(<GameMark game="minecraft" />)).toContain('game-mark--minecraft');

@@ -449,6 +449,7 @@ pub fn detect_game_from_names(names: &[impl AsRef<str>]) -> Option<GameKind> {
 #[must_use]
 pub fn minecraft_software_label(software: MinecraftSoftware) -> &'static str {
     match software {
+        MinecraftSoftware::Calcite => "Calcite",
         MinecraftSoftware::Pumpkin => "Pumpkin",
         MinecraftSoftware::Custom => "Custom",
         MinecraftSoftware::Vanilla => "Vanilla",

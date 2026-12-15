@@ -114,9 +114,11 @@ cannot lose.
 
 ### Native server files
 
-Each native server has its own **Files** tab on the Servers page. It uses the
-same drop target, but paths are relative to that server and changes made while
-the server runs are staged until you deploy them. See
+The **Files** tab on a native server writes directly to its folder. Stop the
+server first so the game cannot overwrite your edits during shutdown.
+
+For changes that should wait until the next start, restart or deploy, use the
+server file API while the game is running. See
 [Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes).
 
 ## The space analyzer

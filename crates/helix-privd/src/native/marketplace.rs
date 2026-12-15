@@ -3,6 +3,7 @@ use super::{
     now_unix_ms, require_https_host, run_program, software_name, valid_hex,
 };
 use helix_privd::{GameKind, MarketplaceCatalog, ModpackProvider};
+use rustix::fs::{self as sys, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest as Sha1Digest, Sha1};
@@ -12,6 +13,7 @@ use std::{
     fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{Read as _, Write as _},
+    os::fd::OwnedFd,
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -82,8 +84,9 @@ struct RecordBackup {
 
 #[derive(Default)]
 struct ContentMutation {
-    installed: Vec<PathBuf>,
-    previous_files: Vec<(PathBuf, PathBuf)>,
+    directory: Option<OwnedFd>,
+    installed: Vec<String>,
+    previous_files: Vec<(PathBuf, String)>,
     records: Vec<RecordBackup>,
 }
 
@@ -109,6 +112,7 @@ impl NativeManager {
         }
         self.require_minecraft_content(&manifest)?;
         let profile = content_profile(manifest.software)?;
+        profile.validate_provider(provider)?;
         match provider {
             ModpackProvider::Curseforge => self.curseforge_marketplace_search(
                 instance_id,
@@ -171,6 +175,7 @@ impl NativeManager {
         }
         self.require_minecraft_content(&manifest)?;
         let profile = content_profile(manifest.software)?;
+        profile.validate_provider(provider)?;
         if matches!(provider, ModpackProvider::Curseforge) {
             return self.curseforge_marketplace_project(
                 instance_id,
@@ -192,6 +197,16 @@ impl NativeManager {
             .as_array()
             .into_iter()
             .flatten()
+            .filter(|version| {
+                !profile.is_datapack()
+                    || (validate_version_compatibility(
+                        version,
+                        &manifest.minecraft_version,
+                        &profile,
+                    )
+                    .is_ok()
+                        && select_primary_file(version, &profile).is_ok())
+            })
             .take(100)
             .map(sanitize_version_summary)
             .collect::<Result<Vec<_>, _>>()?;
@@ -263,8 +278,27 @@ impl NativeManager {
         } else {
             content_profile(manifest.software)?
         };
+        profile.validate_provider(provider)?;
         let _operation =
             self.begin_queued_operation(&manifest.id, "a marketplace install", |_| {})?;
+        // Recheck after the queue in case the server was upgraded while waiting.
+        let current = self.load_manifest(native_id(instance_id))?;
+        if current.software != manifest.software
+            || current.minecraft_version != manifest.minecraft_version
+        {
+            return Err(
+                "The server software changed. Refresh the marketplace and try again.".to_owned(),
+            );
+        }
+        let manifest = current;
+        if profile.is_datapack() {
+            if restart_server || manifest.minecraft_version != super::calcite::VERSION {
+                return Err(
+                    "Calcite data packs require the pinned version and a manual start.".to_owned(),
+                );
+            }
+            self.require_stopped_calcite(&manifest)?;
+        }
         let resolved = match provider {
             ModpackProvider::Curseforge if hytale => {
                 self.resolve_hytale_content_tree(project_id, version_id)?
@@ -294,7 +328,8 @@ impl NativeManager {
             }
         };
 
-        let was_running = self.container_running(&manifest.container_name);
+        let was_running =
+            !profile.is_datapack() && self.container_running(&manifest.container_name);
         // With restart_server, a running server is stopped before the files change,
         // started again, and checked; if it does not come back the old files return.
         let restart_now = was_running && restart_server;
@@ -314,7 +349,9 @@ impl NativeManager {
         );
         if let Err(error) = commit_result {
             let rollback = rollback_content(&mut mutation);
-            let _ = remove_directory_if_present(&staging);
+            if rollback.is_ok() {
+                let _ = remove_directory_if_present(&staging);
+            }
             let restart = if restart_now {
                 self.restart_if_previously_running(&manifest, true)
             } else {
@@ -323,10 +360,12 @@ impl NativeManager {
             return Err(combine_install_failure(error, rollback, restart));
         }
 
-        let _ = remove_directory_if_present(&staging);
         if restart_now && let Err(error) = self.restart_if_previously_running(&manifest, true) {
             let _ = self.stop_preserving_minecraft_settings(&manifest);
             let rollback = rollback_content(&mut mutation);
+            if rollback.is_ok() {
+                let _ = remove_directory_if_present(&staging);
+            }
             let restart = self.restart_if_previously_running(&manifest, true);
             return Err(combine_install_failure(
                 format!(
@@ -336,6 +375,7 @@ impl NativeManager {
                 restart,
             ));
         }
+        let _ = remove_directory_if_present(&staging);
         Ok(json!({
             "schema_version": 1,
             "instance_id": instance_id,
@@ -361,6 +401,22 @@ impl NativeManager {
             "runtime_validation_performed": restart_now,
             "rollback_on_failed_startup": restart_now,
         }))
+    }
+
+    fn require_stopped_calcite(&self, manifest: &InstanceManifest) -> Result<(), String> {
+        let status = self.docker(
+            [
+                "inspect",
+                "--format",
+                "{{.State.Status}}",
+                &manifest.container_name,
+            ],
+            20,
+        )?;
+        if !matches!(status.trim(), "exited" | "created") {
+            return Err("Stop Calcite before installing a data pack.".to_owned());
+        }
+        Ok(())
     }
 
     fn load_install_records(&self, instance_id: &str) -> HashMap<String, InstallRecord> {
@@ -463,6 +519,11 @@ impl NativeManager {
             }
             let version_id = required_text(&version, "id", 64)?;
             validate_modrinth_id(&version_id, "version")?;
+            if version_hint.as_ref().is_some_and(|id| id != &version_id) {
+                return Err(
+                    "the marketplace returned a different version than requested".to_owned(),
+                );
+            }
             if let Some(existing) = project_versions.get(&project_id) {
                 if existing != &version_id {
                     return Err(format!(
@@ -475,7 +536,7 @@ impl NativeManager {
             let project = self.fetch_modrinth_project(&project_id)?;
             validate_project_platform(&project, profile)?;
             validate_version_compatibility(&version, minecraft_version, profile)?;
-            let file = select_primary_file(&version)?;
+            let file = select_primary_file(&version, profile)?;
             let mut optional_dependencies = Vec::new();
             if let Some(dependencies) = version.get("dependencies").and_then(Value::as_array) {
                 for dependency in dependencies.iter().take(128) {
@@ -570,7 +631,7 @@ impl NativeManager {
                     "media.forgecdn.net",
                 ],
             )?;
-            let path = staging.join(format!("{index:03}.jar"));
+            let path = staging.join(format!("{index:03}.download"));
             self.curl_no_redirect(
                 &content.file.url,
                 &path,
@@ -619,8 +680,14 @@ impl NativeManager {
             return Err("the staged content plan was inconsistent".to_owned());
         }
         let data_path = self.instance_path(&manifest.id)?;
-        let content_path = data_path.join(profile.directory);
-        ensure_content_directory(&content_path, manifest.run_uid)?;
+        if profile.is_datapack() {
+            for path in staged_files {
+                validate_datapack_archive(path)?;
+            }
+            self.require_stopped_calcite(manifest)?;
+        }
+        let directory = open_install_directory(&data_path, profile, manifest.run_uid)?;
+        let directory: &OwnedFd = mutation.directory.insert(directory);
         let rollback_root = staging.join("rollback");
         fs::create_dir(&rollback_root)
             .map_err(|_| "could not create the content rollback directory".to_owned())?;
@@ -631,7 +698,7 @@ impl NativeManager {
         let mut destination_names = HashSet::new();
 
         for (index, (content, staged)) in resolved.iter().zip(staged_files).enumerate() {
-            validate_content_filename(&content.file.filename)?;
+            profile.validate_filename(&content.file.filename)?;
             if !destination_names.insert(content.file.filename.clone()) {
                 return Err(
                     "two content projects selected the same destination filename".to_owned(),
@@ -649,22 +716,22 @@ impl NativeManager {
                 .as_ref()
                 .map(|record| record.files.as_slice())
                 .unwrap_or_default();
-            let destination = content_path.join(&content.file.filename);
-            if destination.exists() && !previous_files.contains(&content.file.filename) {
+            if content_file_exists(directory, &content.file.filename)?
+                && !previous_files.contains(&content.file.filename)
+            {
                 return Err(format!(
                     "{} already exists and is not managed by Helix",
                     content.file.filename
                 ));
             }
             for (old_index, filename) in previous_files.iter().enumerate() {
-                validate_content_filename(filename)?;
-                let old_path = content_path.join(filename);
-                if old_path.exists() {
-                    ensure_regular_file(&old_path)?;
-                    let rollback = rollback_root.join(format!("{index:03}-{old_index:03}.jar"));
-                    fs::rename(&old_path, &rollback)
+                profile.validate_filename(filename)?;
+                if content_file_exists(directory, filename)? {
+                    let rollback =
+                        rollback_root.join(format!("{index:03}-{old_index:03}.previous"));
+                    sys::renameat(directory, filename.as_str(), sys::CWD, &rollback)
                         .map_err(|_| "could not stage the previous managed content".to_owned())?;
-                    mutation.previous_files.push((rollback, old_path));
+                    mutation.previous_files.push((rollback, filename.clone()));
                 }
             }
             ensure_regular_file(staged)?;
@@ -680,15 +747,17 @@ impl NativeManager {
                 .map_err(|_| "could not protect the verified content file".to_owned())?;
             // Move into the container-writable folder through a descriptor so a
             // folder swapped for a link cannot redirect root's rename.
-            let content_directory = open_content_directory(&content_path)?;
-            rustix::fs::renameat(
-                rustix::fs::CWD,
+            sys::renameat_with(
+                sys::CWD,
                 staged,
-                &content_directory,
+                directory,
                 content.file.filename.as_str(),
+                RenameFlags::NOREPLACE,
             )
             .map_err(|_| "could not commit the verified content file".to_owned())?;
-            mutation.installed.push(destination);
+            mutation.installed.push(content.file.filename.clone());
+            sys::fsync(directory)
+                .map_err(|_| "could not persist the content directory".to_owned())?;
 
             let record = InstallRecord {
                 schema_version: 1,
@@ -952,6 +1021,12 @@ impl NativeManager {
 
 fn content_profile(software: MinecraftSoftware) -> Result<ContentProfile, String> {
     match software {
+        MinecraftSoftware::Calcite => Ok(ContentProfile {
+            kind: "datapack",
+            search_project_type: "datapack",
+            directory: "world/datapacks",
+            accepted_loaders: &["datapack"],
+        }),
         MinecraftSoftware::Pumpkin => Err("Pumpkin uses its own native plugin API. Paper/Bukkit JARs and Fabric/Forge mods are not native Pumpkin plugins. Install only build-compatible Pumpkin plugins through Files; PatchBukkit requires a separate, explicitly configured bridge.".to_owned()),
         MinecraftSoftware::Custom => Err(
             "Custom JAR compatibility is unknown; install add-ons manually only after checking the JAR publisher's loader and Minecraft version"
@@ -1135,6 +1210,10 @@ fn sanitize_search_response(
 fn validate_project_platform(project: &Value, profile: &ContentProfile) -> Result<(), String> {
     let project_type = required_text(project, "project_type", 32)?;
     let type_ok = match profile.kind {
+        "datapack" => {
+            matches!(project_type.as_str(), "mod" | "datapack")
+                && project["server_side"] != "unsupported"
+        }
         "plugin" => project_type == "plugin" || project_type == "mod",
         "mod" => project_type == "mod",
         _ => false,
@@ -1211,7 +1290,7 @@ fn select_release_version(versions: &Value) -> Result<&Value, String> {
         })
 }
 
-fn select_primary_file(version: &Value) -> Result<ResolvedFile, String> {
+fn select_primary_file(version: &Value, profile: &ContentProfile) -> Result<ResolvedFile, String> {
     let files = version
         .get("files")
         .and_then(Value::as_array)
@@ -1222,7 +1301,7 @@ fn select_primary_file(version: &Value) -> Result<ResolvedFile, String> {
         .or_else(|| (files.len() == 1).then(|| &files[0]))
         .ok_or_else(|| "the content version has no unambiguous primary file".to_owned())?;
     let filename = required_text(file, "filename", 180)?;
-    validate_content_filename(&filename)?;
+    profile.validate_filename(&filename)?;
     let url = required_text(file, "url", 4_096)?;
     require_https_host(&url, &["cdn.modrinth.com"])?;
     let size = file
@@ -1711,44 +1790,196 @@ pub(super) fn curseforge_icon_proxy_url(value: Option<&str>) -> Option<String> {
     ))
 }
 
-fn ensure_content_directory(path: &Path, run_uid: u32) -> Result<(), String> {
-    if path.exists() {
-        ensure_safe_content_directory(path)?;
-        return Ok(());
+impl ContentProfile {
+    fn is_datapack(&self) -> bool {
+        self.kind == "datapack"
     }
-    fs::create_dir(path).map_err(|_| "could not create the server content directory".to_owned())?;
-    // The parent is writable by the game container: change the new folder only
-    // through a descriptor that refused to follow a swapped-in link.
-    let directory = open_content_directory(path)?;
-    rustix::fs::fchown(
-        &directory,
-        Some(rustix::fs::Uid::from_raw(run_uid)),
-        Some(rustix::fs::Gid::from_raw(run_uid)),
-    )
-    .map_err(|_| "could not set the server content directory owner".to_owned())?;
-    rustix::fs::fchmod(&directory, rustix::fs::Mode::from_raw_mode(0o750))
-        .map_err(|_| "could not protect the server content directory".to_owned())
+
+    fn validate_provider(&self, provider: ModpackProvider) -> Result<(), String> {
+        if self.is_datapack() && provider != ModpackProvider::Modrinth {
+            return Err("Calcite data packs come from Modrinth only.".to_owned());
+        }
+        Ok(())
+    }
+
+    fn validate_filename(&self, name: &str) -> Result<(), String> {
+        validate_content_filename(name)?;
+        if self.is_datapack() && !name.ends_with(".zip") {
+            return Err("Calcite requires a data pack with a lowercase .zip extension.".to_owned());
+        }
+        Ok(())
+    }
 }
 
-fn open_content_directory(path: &Path) -> Result<std::os::fd::OwnedFd, String> {
-    rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(|_| "the server content directory is unsafe".to_owned())
+// Calx Calcite's src/pack/meta.calx reads scalar and [major, minor] bounds.
+// Match src/protocol/ids.calx, since catalog labels alone can be inaccurate.
+fn datapack_format(value: &Value, default_minor: u64) -> Option<(u64, u64)> {
+    match value.as_array().map(Vec::as_slice) {
+        Some([major, minor]) => Some((major.as_u64()?, minor.as_u64()?)),
+        Some([major]) => Some((major.as_u64()?, default_minor)),
+        _ => Some((value.as_u64()?, default_minor)),
+    }
 }
 
-fn ensure_safe_content_directory(path: &Path) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|_| "could not inspect the server content directory".to_owned())?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err("the server content directory is unsafe".to_owned());
+fn validate_datapack_archive(path: &Path) -> Result<(), String> {
+    const FORMAT: (u64, u64) = (129, 0);
+    const MAX_METADATA: u64 = 256 * 1024;
+    let file = File::open(path).map_err(|_| "could not open the data pack".to_owned())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|_| "invalid data pack ZIP".to_owned())?;
+    if archive.len() > 32_768 {
+        return Err("the data pack contains too many files".to_owned());
+    }
+    let mut expanded = 0_u64;
+    let mut metadata = false;
+    let mut data = false;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|_| "invalid data pack ZIP entry".to_owned())?;
+        let name = std::str::from_utf8(entry.name_raw())
+            .map_err(|_| "invalid data pack path".to_owned())?;
+        expanded = expanded.saturating_add(entry.size());
+        if expanded > 256 * 1024 * 1024
+            || entry.size() > 64 * 1024 * 1024
+            || entry.encrypted()
+            || entry.is_symlink()
+            || !matches!(
+                entry.compression(),
+                zip::CompressionMethod::Deflated | zip::CompressionMethod::Stored
+            )
+            || name.contains(['\\', ':', '\0'])
+            || name
+                .trim_end_matches('/')
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+            || name.to_ascii_lowercase().ends_with(".class")
+            || name.to_ascii_lowercase().ends_with(".jar")
+        {
+            return Err("the data pack contains an unsafe or oversized entry".to_owned());
+        }
+        if entry.is_dir() {
+            continue;
+        }
+        if name == "pack.mcmeta" {
+            if metadata || entry.size() > MAX_METADATA {
+                return Err("invalid data pack metadata".to_owned());
+            }
+            let mut bytes = Vec::new();
+            entry
+                .take(MAX_METADATA + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "could not read pack.mcmeta".to_owned())?;
+            let info: Value = serde_json::from_slice(&bytes)
+                .map_err(|_| "invalid pack.mcmeta JSON".to_owned())?;
+            let pack = &info["pack"];
+            if bytes.len() as u64 > MAX_METADATA
+                || datapack_format(&pack["min_format"], 0).is_none_or(|min| min > FORMAT)
+                || datapack_format(&pack["max_format"], u64::MAX).is_none_or(|max| max < FORMAT)
+            {
+                return Err(
+                    "pack.mcmeta does not declare support for Minecraft 26.4 data format 129.0"
+                        .to_owned(),
+                );
+            }
+            metadata = true;
+        } else if name
+            .strip_prefix("data/")
+            .and_then(|path| path.split_once('/'))
+            .is_some_and(|(ns, _)| {
+                ns.bytes().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.')
+                })
+            })
+        {
+            data = true;
+        }
+    }
+    if !metadata || !data {
+        return Err(
+            "a data pack must contain pack.mcmeta and namespaced data/ files at its root"
+                .to_owned(),
+        );
     }
     Ok(())
+}
+
+fn check_default_world(root: &OwnedFd) -> Result<(), String> {
+    let properties = sys::openat(
+        root,
+        "server.properties",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| "could not verify Calcite server.properties".to_owned())?;
+    let text = super::read_bounded_text(File::from(properties), 256 * 1024, "Calcite settings")?;
+    // Only support a simple, unambiguous default world. In particular, never
+    // interpolate property values into a privileged path.
+    for line in text.split(['\r', '\n']).map(str::trim_start) {
+        if line.is_empty() || line.starts_with(['#', '!']) {
+            continue;
+        }
+        let key = line
+            .split(['=', ':', ' ', '\t', '\x0c'])
+            .next()
+            .unwrap_or_default();
+        if key.contains('\\')
+            || line.ends_with('\\')
+            || (key == "level-name" && line != "level-name=world")
+        {
+            return Err("Data pack installation requires the default level-name=world setting without escaped keys or continuations.".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn open_install_directory(
+    path: &Path,
+    profile: &ContentProfile,
+    run_uid: u32,
+) -> Result<OwnedFd, String> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut current = sys::openat2(
+        sys::CWD,
+        path,
+        flags,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| "the server folder is unavailable or contains a link".to_owned())?;
+    if profile.is_datapack() {
+        check_default_world(&current)?;
+    }
+    for component in profile.directory.split('/') {
+        let open = || sys::openat(&current, component, flags, Mode::empty());
+        current = match open() {
+            Ok(next) => next,
+            Err(rustix::io::Errno::NOENT) => {
+                sys::mkdirat(&current, component, Mode::from_raw_mode(0o750))
+                    .map_err(|_| "could not create the server content directory".to_owned())?;
+                let next =
+                    open().map_err(|_| "the server content directory is unsafe".to_owned())?;
+                sys::fchown(
+                    &next,
+                    Some(sys::Uid::from_raw(run_uid)),
+                    Some(sys::Gid::from_raw(run_uid)),
+                )
+                .map_err(|_| "could not set the content directory owner".to_owned())?;
+                sys::fchmod(&next, Mode::from_raw_mode(0o750))
+                    .map_err(|_| "could not protect the content directory".to_owned())?;
+                next
+            }
+            Err(_) => return Err("the server content directory is unsafe".to_owned()),
+        };
+    }
+    Ok(current)
+}
+
+fn content_file_exists(directory: &OwnedFd, name: &str) -> Result<bool, String> {
+    match sys::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(metadata) if sys::FileType::from_raw_mode(metadata.st_mode).is_file() => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        _ => Err("a content file is not a safe regular file".to_owned()),
+    }
 }
 
 fn ensure_regular_file(path: &Path) -> Result<(), String> {
@@ -1872,14 +2103,29 @@ fn write_atomic_private(path: &Path, body: &[u8]) -> Result<(), String> {
 
 fn rollback_content(mutation: &mut ContentMutation) -> Result<(), String> {
     let mut errors = Vec::new();
-    for installed in mutation.installed.iter().rev() {
-        if installed.exists() && fs::remove_file(installed).is_err() {
-            errors.push(format!("could not remove {}", installed.display()));
+    if let Some(directory) = &mutation.directory {
+        for installed in mutation.installed.iter().rev() {
+            if let Err(error) = sys::unlinkat(directory, installed.as_str(), AtFlags::empty())
+                && error != rustix::io::Errno::NOENT
+            {
+                errors.push(format!("could not remove {installed}"));
+            }
         }
-    }
-    for (rollback, original) in mutation.previous_files.iter().rev() {
-        if rollback.exists() && fs::rename(rollback, original).is_err() {
-            errors.push(format!("could not restore {}", original.display()));
+        for (rollback, original) in mutation.previous_files.iter().rev() {
+            if sys::renameat_with(
+                sys::CWD,
+                rollback,
+                directory,
+                original.as_str(),
+                RenameFlags::NOREPLACE,
+            )
+            .is_err()
+            {
+                errors.push(format!("could not restore {original}"));
+            }
+        }
+        if sys::fsync(directory).is_err() {
+            errors.push("could not sync the content rollback".to_owned());
         }
     }
     for record in mutation.records.iter().rev() {
@@ -2371,6 +2617,112 @@ mod tests {
     }
 
     #[test]
+    fn calcite_requires_modrinth_data_pack_versions_and_verified_zips() {
+        let profile = content_profile(MinecraftSoftware::Calcite).unwrap();
+        assert_eq!(profile.directory, "world/datapacks");
+        assert_eq!(profile.accepted_loaders, ["datapack"]);
+        assert!(
+            profile
+                .validate_provider(ModpackProvider::Curseforge)
+                .is_err()
+        );
+        let project = json!({"project_type":"mod", "loaders":["fabric","datapack"]});
+        assert!(validate_project_platform(&project, &profile).is_ok());
+        let mut version = json!({
+            "game_versions":["26.4"], "loaders":["datapack"],
+            "files":[{"filename":"demo.zip", "primary":true, "size":2048,
+                "url":"https://cdn.modrinth.com/data/test/versions/abc/demo.zip",
+                "hashes":{"sha512":"a".repeat(128)}}]
+        });
+        assert!(select_primary_file(&version, &profile).is_ok());
+        assert!(validate_version_compatibility(&version, "26.4", &profile).is_ok());
+        version["loaders"] = json!(["fabric"]);
+        assert!(validate_version_compatibility(&version, "26.4", &profile).is_err());
+        version["files"][0]["filename"] = json!("demo.jar");
+        assert!(select_primary_file(&version, &profile).is_err());
+        version["files"][0]["filename"] = json!("demo.zip");
+        version["files"][0]["hashes"] = json!({});
+        assert!(select_primary_file(&version, &profile).is_err());
+    }
+
+    #[test]
+    fn calcite_zip_requires_a_current_format_and_namespaced_data() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pack.zip");
+        let pack = |max: u32, name: &str| {
+            let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("pack.mcmeta", options).unwrap();
+            let info =
+                json!({"pack":{"min_format":[121,0], "max_format":max,"description":"test"}});
+            writer.write_all(info.to_string().as_bytes()).unwrap();
+            writer.start_file(name, options).unwrap();
+            writer.write_all(b"# test").unwrap();
+            writer.finish().unwrap();
+            validate_datapack_archive(&path)
+        };
+        assert!(pack(129, "data/demo/function/test.mcfunction").is_ok());
+        assert!(pack(121, "data/demo/function/test.mcfunction").is_err());
+        assert!(pack(129, "assets/demo/lang/en_us.json").is_err());
+        assert!(pack(129, "data/demo/../test.mcfunction").is_err());
+        assert!(pack(129, "data/demo/server.jar").is_err());
+    }
+
+    #[test]
+    fn calcite_refuses_custom_world_paths_and_safe_rollback_survives_a_directory_swap() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let profile = content_profile(MinecraftSoftware::Calcite).unwrap();
+        let properties = root.path().join("server.properties");
+        for line in [
+            "level-name=custom",
+            "level-name:custom",
+            r"level\u002dname=custom",
+        ] {
+            fs::write(&properties, line).unwrap();
+            assert!(open_install_directory(root.path(), &profile, 0).is_err());
+        }
+        fs::write(&properties, "level-name=world\n").unwrap();
+        let world = root.path().join("world");
+        let target = root.path().join("other");
+        fs::create_dir_all(target.join("datapacks")).unwrap();
+        symlink(&target, &world).unwrap();
+        assert!(open_install_directory(root.path(), &profile, 0).is_err());
+        fs::remove_file(&world).unwrap();
+        let packs = world.join("datapacks");
+        fs::create_dir(&world).unwrap();
+        symlink(target.join("datapacks"), &packs).unwrap();
+        assert!(open_install_directory(root.path(), &profile, 0).is_err());
+        fs::remove_file(&packs).unwrap();
+        fs::create_dir(&packs).unwrap();
+        let directory = open_install_directory(root.path(), &profile, 0).unwrap();
+        symlink("missing", packs.join("linked.zip")).unwrap();
+        assert!(content_file_exists(&directory, "linked.zip").is_err());
+        fs::write(packs.join("demo.zip"), "new").unwrap();
+        fs::write(target.join("datapacks/demo.zip"), "untouched").unwrap();
+        let previous = root.path().join("previous");
+        fs::write(&previous, "old").unwrap();
+        let mut mutation = ContentMutation {
+            directory: Some(directory),
+            installed: vec!["demo.zip".to_owned()],
+            previous_files: vec![(previous, "demo.zip".to_owned())],
+            ..Default::default()
+        };
+        let moved = root.path().join("moved");
+        fs::rename(&world, &moved).unwrap();
+        symlink(&target, &world).unwrap();
+        rollback_content(&mut mutation).unwrap();
+        assert_eq!(
+            fs::read_to_string(moved.join("datapacks/demo.zip")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("datapacks/demo.zip")).unwrap(),
+            "untouched"
+        );
+    }
+
+    #[test]
     fn modrinth_projects_use_loader_metadata_as_the_boundary() {
         let project = json!({
             "project_type": "mod",
@@ -2424,6 +2776,7 @@ mod tests {
 
     #[test]
     fn primary_file_requires_safe_jar_sha512_and_exact_cdn() {
+        let profile = content_profile(MinecraftSoftware::Paper).unwrap();
         let good = json!({
             "files": [{
                 "primary": true,
@@ -2434,15 +2787,15 @@ mod tests {
             }]
         });
         assert_eq!(
-            select_primary_file(&good).unwrap().filename,
+            select_primary_file(&good, &profile).unwrap().filename,
             "example-1.0.jar"
         );
         let mut wrong_host = good.clone();
         wrong_host["files"][0]["url"] = json!("https://cdn.modrinth.com.evil.test/a.jar");
-        assert!(select_primary_file(&wrong_host).is_err());
+        assert!(select_primary_file(&wrong_host, &profile).is_err());
         let mut traversal = good;
         traversal["files"][0]["filename"] = json!("../plugin.jar");
-        assert!(select_primary_file(&traversal).is_err());
+        assert!(select_primary_file(&traversal, &profile).is_err());
     }
 
     #[test]
@@ -2475,8 +2828,8 @@ mod tests {
         unknown["path"] = json!("/etc/passwd");
         assert!(serde_json::from_value::<InstallRecord>(unknown).is_err());
         assert!(validate_content_filename("../example.jar").is_err());
-        // Hytale packs are .zip; Minecraft's .jar-only rule is enforced where
-        // files are selected (see curseforge_files_must_match_the_server_extensions).
+        // Hytale packs and Calcite data packs use ZIPs. Each installer checks
+        // its supported file types separately.
         assert!(validate_content_filename("example.zip").is_ok());
         assert!(validate_content_filename("example.exe").is_err());
 

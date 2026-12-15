@@ -16,21 +16,21 @@ members = [
 ]
 
 [workspace.package]
-version = "1.13.0"
+version = "1.14.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100"
 authors = ["Rique"]
 license = "AGPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-argon2 = { version = "0.5.3", default-features = false, features = ["std", "zeroize"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "tracing", "ws"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
-clap = { version = "4.6.6", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 fs2 = "0.4.3"
-getrandom = { version = "0.4.3", features = ["std"] }
+getrandom = { version = "0.4.4", features = ["std"] }
 helix-api = { path = "crates/helix-api" }
 helix-auth = { path = "crates/helix-auth" }
 helix-config = { path = "crates/helix-config" }
@@ -41,33 +41,33 @@ helix-strand-kit = { path = "crates/helix-strand-kit" }
 helix-system = { path = "crates/helix-system" }
 helix-terminal = { path = "crates/helix-terminal" }
 helix-privd = { path = "crates/helix-privd" }
-hyper = { version = "1.11.0", default-features = false, features = ["http1", "server"] }
-hyper-util = { version = "0.1.20", default-features = false, features = [
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = [
   "http1",
   "server",
   "service",
   "tokio",
 ] }
-futures-util = { version = "0.3.32", default-features = false, features = ["sink", "std"] }
-mime = "0.3.17"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+mime = "0.3.18"
 portable-pty = "0.9.0"
 quick-xml = { version = "0.42.0", default-features = false }
-rusqlite = { version = "0.40.2", default-features = false, features = ["backup", "bundled"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["backup", "bundled"] }
 semver = "1.0.28"
 secrecy = { version = "=0.10.3", default-features = false }
-rustix = { version = "1.1.4", default-features = false, features = ["net", "process", "system"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-sha2 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
+rustix = { version = "1.1.6", default-features = false, features = ["net", "process", "system"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 sha1 = { version = "0.11.0", default-features = false }
-sysinfo = { version = "0.38.4", default-features = false, features = ["disk", "network", "system"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["disk", "network", "system"] }
 subtle = { version = "2.6.1", default-features = false }
 tempfile = "3.27.0"
-thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-toml = "1.1.4"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1.2.3"
 tower = { version = "0.5.3", features = ["limit", "util"] }
-tower-http = { version = "0.7.0", features = [
+tower-http = { version = "0.7.1", features = [
   "catch-panic",
   "compression-br",
   "compression-gzip",
@@ -77,13 +77,13 @@ tower-http = { version = "0.7.0", features = [
   "timeout",
   "trace",
 ] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json"] }
-unicode-normalization = "0.1.25"
-ureq = { version = "=3.4.0", default-features = false, features = ["rustls"] }
-uuid = { version = "1.25.0", features = ["serde", "v4"] }
-zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
-zeroize = { version = "1.9.0", features = ["std"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt", "json"] }
+unicode-normalization = "0.1.26"
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+zeroize = { version = "1.9.2", features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -113,7 +113,7 @@ export function openSafeHttpUrl(uri: string): void {
   globalThis.open(uri, '_blank', 'noopener,noreferrer');
 }
 
-export function encodeBinaryPtyPayload(data: string): Uint8Array {
+export function encodeBinaryPtyPayload(data: string): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(data.length);
   for (let index = 0; index < data.length; index += 1) {
     bytes[index] = data.charCodeAt(index) & 0xff;

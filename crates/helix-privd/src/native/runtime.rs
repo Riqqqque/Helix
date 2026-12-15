@@ -86,6 +86,9 @@ impl NativeManager {
                     .to_owned(),
             );
         }
+        if manifest.is_calcite() {
+            return Err(calcite::CHANGE_UNAVAILABLE.to_owned());
+        }
         if manifest.uses_ready_marker() || manifest.software == MinecraftSoftware::Custom {
             return Err("This runtime uses its own update process; custom JARs must be replaced through Files after a backup.".to_owned());
         }

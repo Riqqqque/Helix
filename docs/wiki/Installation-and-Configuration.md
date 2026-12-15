@@ -201,6 +201,18 @@ The dashboard answers only on the exact LAN address with the matching Host. On
 the server itself, `http://127.0.0.1:3100` does not answer; use the LAN
 address.
 
+## Before an upgrade
+
+1. Check the target on the [releases page](https://github.com/Riqqqque/Helix/releases). A version
+   mentioned in this wiki might exist only in the source tree.
+2. Export unsynced [Home edits](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync).
+   Take a [dashboard snapshot](https://github.com/Riqqqque/Helix/wiki/Security-and-Recovery#backing-up-helixs-own-state)
+   and confirm that a separate copy is readable.
+3. Record the current version, data directories and running services.
+   After the upgrade compare the same directories, Home layouts, shortcuts
+   and server states. If they differ, stop making changes and investigate
+   the configured mounts before restoring anything.
+
 ## Check, repair, and upgrade
 
 ### Health check

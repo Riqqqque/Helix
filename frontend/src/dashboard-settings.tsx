@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { ServerTokenSettings } from './server-token-settings';
 import { updateAccount } from './api';
 import type { DashboardResource } from './dashboard-model';
+import type { PreferenceSyncStatus } from './use-dashboard-preferences';
 import {
   addableDashboardSections,
   hideDashboardPage,
@@ -64,7 +65,7 @@ import {
   DISMISSALS_CHANGED_EVENT,
   listDismissedIds,
 } from './dismissals';
-import { GameMark, gameMarkForSoftware } from './game-marks';
+import { ServerArtwork } from './server-artwork';
 import { serverDetailHash } from './server-hash';
 import {
   START_WITH_HOST_DETAIL,
@@ -878,7 +879,7 @@ function HelixDataSettings({
                 return (
                   <li key={server.id} class="helix-data-server">
                     <header>
-                      <GameMark game={gameMarkForSoftware(server.software, server.kind) ?? 'minecraft'} size={28} />
+                      <ServerArtwork server={server} />
                       <div>
                         <strong>{server.name}</strong>
                         <small>
@@ -1066,7 +1067,7 @@ export function DashboardSettingsPage({
   hiddenPages: readonly PrimaryDashboardSectionId[];
   colors: DashboardColors;
   serversEnabled: boolean;
-  preferenceSyncStatus: 'loading' | 'synced' | 'saving' | 'local';
+  preferenceSyncStatus: PreferenceSyncStatus;
   hostIntegration: DashboardResource<HostIntegration>;
   servers: ManagedServer[];
   onThemeChange: (theme: ThemePreference) => void;
@@ -1081,7 +1082,7 @@ export function DashboardSettingsPage({
   return (
     <div class="page page--dashboard-settings">
       <div class="page-head"><div><h1>Settings</h1><p>Dashboard behavior, layout, appearance, and owner security.</p></div></div>
-      <div class={`settings-sync-state settings-sync-state--${preferenceSyncStatus}`}><Icon name={preferenceSyncStatus === 'synced' ? 'check' : preferenceSyncStatus === 'local' ? 'warning' : 'refresh'} size={15} /><span>{preferenceSyncStatus === 'synced' ? 'Dashboard preferences are synced' : preferenceSyncStatus === 'saving' ? 'Saving dashboard preferences…' : preferenceSyncStatus === 'loading' ? 'Loading dashboard preferences…' : 'Preference service unavailable · using the browser copy'}</span></div>
+      <div role="status" class={`settings-sync-state settings-sync-state--${preferenceSyncStatus}`}><Icon name={preferenceSyncStatus === 'synced' ? 'check' : preferenceSyncStatus === 'local' || preferenceSyncStatus === 'conflict' ? 'warning' : 'refresh'} size={15} /><span>{preferenceSyncStatus === 'synced' ? 'Dashboard preferences are synced' : preferenceSyncStatus === 'saving' ? 'Saving dashboard preferences…' : preferenceSyncStatus === 'loading' ? 'Loading dashboard preferences…' : preferenceSyncStatus === 'conflict' ? 'Sync paused. Open Home to export your edits and free space for both copies.' : 'Changes haven’t synced. Export important Home edits before closing this tab.'}</span></div>
       <div class="settings-page-grid">
         <section class="settings-card">
           <div class="settings-card__head"><div><Icon name="performance" /><span><h2>Live data</h2><p>Control how often visible host and server statistics update.</p></span></div><InfoTip text="Faster refreshes query the host more often. Polling pauses while this tab is hidden." /></div>
@@ -1146,7 +1147,7 @@ export function DashboardSettingsPage({
               })}
             </div>
           )}
-          <div class="settings-card__foot"><span>{preferenceSyncStatus === 'local' ? 'Browser fallback active' : 'Synced through Helix'}</span><button class="button button--quiet" type="button" onClick={() => { onNavigationOrderChange([...primaryDashboardSections]); onHiddenPagesChange([...defaultHiddenPages]); if (!serversEnabled) onServersEnabledChange(true); }}>Reset pages</button></div>
+          <div class="settings-card__foot"><span>{preferenceSyncStatus === 'synced' ? 'Synced through Helix' : 'Awaiting sync'}</span><button class="button button--quiet" type="button" onClick={() => { onNavigationOrderChange([...primaryDashboardSections]); onHiddenPagesChange([...defaultHiddenPages]); if (!serversEnabled) onServersEnabledChange(true); }}>Reset pages</button></div>
         </section>
         <HelixDataSettings servers={servers} csrfToken={csrfToken} canManage={user.capabilities.includes('games.manage')} onRefresh={onHostIntegrationRefresh} />
         <HostIntegrationSettings resource={hostIntegration} user={user} csrfToken={csrfToken} onRefresh={onHostIntegrationRefresh} />

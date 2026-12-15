@@ -111,14 +111,14 @@ Choose **Edit layout**. Home is a 12-column grid with 52-pixel rows.
   **Use Home color**), and **Copy to another Home**. Notes also have **Quick
   editing**; Globe has **Data motion**.
 - **Remove:** in the widget toolbar.
-- **Done editing** saves and leaves layout mode.
+- **Done editing** leaves layout mode. Check the save status before closing the tab.
 
 ### Copy and paste
 
 | Action | How |
 | --- | --- |
 | Copy one widget | Select it, then **Copy** in its toolbar or Ctrl+C (Cmd+C on macOS). |
-| Copy every widget on this Home | **Copy all**, or Ctrl+A. Ctrl+C with nothing selected does the same. |
+| Copy every widget on this Home | **Copy all**. This can copy notes and links to your system clipboard. |
 | Paste here | **Paste**, or Ctrl+V. Pasted widgets go into the first free spot. |
 | Paste onto another Home | **Paste onto another Home**, then pick the Home. |
 
@@ -151,10 +151,14 @@ Choose **Homes** to:
 | Widgets per Home | 32 |
 | Widgets across all Homes | 64 |
 | Note pages per note | 8 |
-| Characters per note page | 7,000 |
+| Text across all pages of one note | 7,000 characters combined |
+| Stored widget content | 8,000 characters including note metadata and escaping |
+| Entire dashboard preference record | 65,536 bytes of serialized JSON |
 
-At least one Home always remains. Imported files are checked before anything
-changes.
+At least one Home always remains. The size limits apply together. A note
+with many line breaks or quotation marks can fill the stored widget before
+the text reaches 7,000 characters. Keep a separate copy of a long note
+before pasting it into a widget.
 
 ### Full screen
 
@@ -252,17 +256,33 @@ preferences.
 
 ## How preferences sync
 
-Page order, hidden pages, the refresh interval, colors, the Servers toggle,
-and every Home layout are saved in Helix's state database, so they follow your
-account across browsers and are included in state backups.
+The state database stores page order, hidden pages, refresh interval,
+colors, the Servers toggle and all Homes. Notes and shortcuts travel with
+their Home. Check the status below the Home toolbar before leaving.
 
-- Each save sends the expected revision. If another browser saved first,
-  Helix fetches the newer copy, merges only the fields you changed, and saves
-  again.
-- If the save cannot reach Helix, this browser keeps the change, shows
-  **Using this browser's saved copy**, and retries.
-- The Home page shows the same status: **Layout synced through Helix**,
-  **Saving layout…**, or the browser-copy warning.
+| Status | What to do |
+| --- | --- |
+| **Saved to Helix** | The server has accepted the preferences. A new [state snapshot](https://github.com/Riqqqque/Helix/wiki/Security-and-Recovery#backing-up-helixs-own-state) will include them. |
+| **Saving…** | Keep the tab open while the save completes. |
+| **Changes haven’t synced** | Choose **Export this Home** before closing the tab or clearing browser data. Check your connection to Helix. |
+| **Home sync paused** | Export important edits first. Check the Home, widget and size limits above. Free space for both copies only after checking your exports. |
+
+### When two browsers edit the same Home
+
+Helix checks a revision with each save. Switching Homes does not overwrite
+another browser's widget edits. If both browsers change the same Home,
+Helix tries to preserve the server copy and add the local draft as
+**Recovered** followed by the Home name. It does not combine individual
+lines of a note.
+
+1. Open **Homes** and compare the original with the recovered copy.
+2. Export both before combining changes. These files include the contents
+   of notes and the addresses of shortcuts. Store them privately.
+3. Keep the merged Home, wait for **Saved to Helix**, and confirm the result
+   in another browser. Only then remove a duplicate you no longer need.
+
+If space runs out, keep the editing tab open and export the draft. A
+dashboard backup cannot recover an edit that never reached the server.
 
 Some things stay in one browser only: the theme, dismissed notices, the
 Overview graphs toggle, Home full screen, terminal text size, and forgotten AMP

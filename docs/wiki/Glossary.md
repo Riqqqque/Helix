@@ -22,6 +22,10 @@ root: Docker, files, firewall, packages, reboots, updates. It only accepts a
 fixed list of typed requests.
 [How Helix Works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works)
 
+**[Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite)** is a Minecraft Java Edition server written in Calx.
+Helix pins the December 14, 2026 nightly for new 26.4 worlds and supports
+compatible Modrinth data packs.
+
 **Capability** — A named permission such as `games.manage` or
 `terminal.open`. The server checks it on every request. The owner holds all
 of them.
@@ -81,7 +85,7 @@ record survives a broker restart.
 trash.
 [Backups](https://github.com/Riqqqque/Helix/wiki/Backups)
 
-**Live backup** — A backup of a running Minecraft server. Helix pauses
+**Live backup** — A backup of a running JVM Minecraft server. Helix pauses
 autosave, flushes the world, archives it, and turns autosave back on, so
 players stay online.
 [Backups](https://github.com/Riqqqque/Helix/wiki/Backups)
@@ -130,8 +134,9 @@ grants chosen permissions on chosen servers, never the host itself.
 total unless **Stay signed in** is on.
 [How Helix Works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works#sessions)
 
-**Staged change** — A file change made while a server runs. It waits in a
-broker-owned store outside the server folder until you deploy it.
+**Staged change** — A file change submitted through the server file API
+while a server runs. It waits in the broker's storage until start, restart
+or deploy. Edits through the dashboard Files tab take effect directly.
 [Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes)
 
 **Start after the host boots** — A per-server switch that brings a native

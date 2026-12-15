@@ -16,7 +16,7 @@ import {
   updateResumableOperation,
   type ResumableOperation,
 } from './operation-continuity';
-import type { DashboardData, DashboardResource as Resource } from './dashboard-model';
+import type { DashboardData, DashboardResource as Resource, LoadPhase } from './dashboard-model';
 import {
   applyDashboardColors,
   visibleDashboardSections,
@@ -142,11 +142,9 @@ function useDashboardData(
     liveController.current?.abort();
     const nextController = new AbortController();
     liveController.current = nextController;
-    const markRefreshing = <T,>(current: Resource<T>): Resource<T> => ({
-      ...current,
-      phase: current.data === null ? 'loading' : 'refreshing',
-      error: null,
-    });
+    // Keep the last failure visible until a successful retry.
+    const markRefreshing = <T,>(current: Resource<T>): Resource<T> =>
+      current.phase === 'ready' ? { ...current, phase: 'refreshing' } : current;
     setOverview(markRefreshing);
     setInventory(markRefreshing);
     setServers(markRefreshing);
@@ -262,8 +260,8 @@ function useDashboardData(
     servers,
     integration,
     refresh,
-    isRefreshing: [overview, inventory, servers, integration].some((resource) =>
-      resource.phase === 'loading' || resource.phase === 'refreshing'),
+    isRefreshing: liveInFlight.current || (hostIntegrationNeeded &&
+      (integration.phase === 'loading' || integration.phase === 'refreshing')),
     refreshIntervalMs,
   };
 }
@@ -271,13 +269,21 @@ function useDashboardData(
 function HelixBrand() {
   return (
     <div class="helix-brand" aria-label="Helix">
+      <img src="/favicon-32.png?v=114" width="32" height="32" alt="" />
       <span>HELIX</span>
     </div>
   );
 }
 
+export function liveStatus(phases: readonly LoadPhase[]) {
+  if (phases.some((phase) => phase === 'stale' || phase === 'error')) return { tone: 'warning', label: 'Update failed' };
+  if (phases.includes('loading')) return { tone: 'idle', label: 'Connecting' };
+  return { tone: 'good', label: 'Connected' };
+}
+
 function Sidebar({
   active,
+  status,
   csrfToken,
   order,
   hiddenPages,
@@ -287,6 +293,7 @@ function Sidebar({
   onServersEnabledChange,
 }: {
   active: DashboardSectionId;
+  status: ReturnType<typeof liveStatus>;
   csrfToken: string;
   order: readonly PrimaryDashboardSectionId[];
   hiddenPages: readonly PrimaryDashboardSectionId[];
@@ -345,8 +352,8 @@ function Sidebar({
         <a href="#settings" class={`nav-item nav-item--settings${active === 'settings' ? ' is-active' : ''}`} aria-current={active === 'settings' ? 'page' : undefined} title="Dashboard and account settings" onPointerEnter={preloadForSection('settings', csrfToken)} onFocus={preloadForSection('settings', csrfToken)}><Icon name="settings" size={19} /><span>Settings</span></a>
       </nav>
       <div class="sidebar-foot">
-        <span class="status-dot status-dot--good" />
-        <span>Connected</span>
+        <span class={`status-dot status-dot--${status.tone}`} />
+        <span role="status">{status.label}</span>
         <a class="sidebar-help" href="https://github.com/Riqqqque/Helix/wiki" target="_blank" rel="noreferrer">Help</a>
       </div>
     </aside>
@@ -387,8 +394,33 @@ function MobileNav({
   );
 }
 
-function ThemeMenu({ theme, onChange }: { theme: ThemePreference; onChange: (theme: ThemePreference) => void }) {
+function useTopbarMenu() {
   const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: Event): void => {
+      if (event.target instanceof Node && !ref.current?.contains(event.target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      setOpen(false);
+      ref.current?.querySelector('button')?.focus();
+    };
+    document.addEventListener('pointerdown', closeOutside, true);
+    document.addEventListener('focusin', closeOutside, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside, true);
+      document.removeEventListener('focusin', closeOutside, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+  return { open, setOpen, ref };
+}
+
+function ThemeMenu({ theme, onChange }: { theme: ThemePreference; onChange: (theme: ThemePreference) => void }) {
+  const { open, setOpen, ref } = useTopbarMenu();
   const setPreference = (next: ThemePreference): void => {
     onChange(next);
     setOpen(false);
@@ -399,7 +431,7 @@ function ThemeMenu({ theme, onChange }: { theme: ThemePreference; onChange: (the
     return option[0]!.toUpperCase() + option.slice(1);
   };
   return (
-    <div class="menu-wrap">
+    <div class="menu-wrap" ref={ref}>
       <button class="icon-button" type="button" onClick={() => setOpen(!open)} aria-label="Change theme" aria-expanded={open}>
         <Icon name={theme === 'light' ? 'sun' : 'moon'} />
       </button>
@@ -407,7 +439,7 @@ function ThemeMenu({ theme, onChange }: { theme: ThemePreference; onChange: (the
         <div class="pop-menu pop-menu--theme">
           <strong>Theme</strong>
           {(['system', 'midnight', 'oled', 'light'] as const).map((option) => (
-            <button type="button" onClick={() => setPreference(option)}>
+            <button key={option} type="button" aria-pressed={theme === option} onClick={() => setPreference(option)}>
               <span>{labelForTheme(option)}</span>
               {theme === option && <Icon name="check" size={15} />}
             </button>
@@ -419,10 +451,10 @@ function ThemeMenu({ theme, onChange }: { theme: ThemePreference; onChange: (the
 }
 
 function AccountMenu({ user, onLogout }: { user: AuthenticatedUser; onLogout: () => Promise<void> }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, ref } = useTopbarMenu();
   const [busy, setBusy] = useState(false);
   return (
-    <div class="menu-wrap">
+    <div class="menu-wrap" ref={ref}>
       <button class="account-button" type="button" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span class="account-name">{user.displayName}</span>
         <Icon name="chevron" size={14} />
@@ -454,17 +486,16 @@ function NotificationsMenu({
 }: {
   items: ReadonlyArray<{ id: string; title: string; body: string; href: string }>;
 }) {
-  const [open, setOpen] = useState(false);
-  const [tick, setTick] = useState(0);
+  const { open, setOpen, ref } = useTopbarMenu();
+  const [, setTick] = useState(0);
   const visible = items.filter((item) => !isDismissed(item.id));
-  void tick;
   useEffect(() => {
     const refresh = (): void => setTick((value) => value + 1);
     window.addEventListener(DISMISSALS_CHANGED_EVENT, refresh);
     return () => window.removeEventListener(DISMISSALS_CHANGED_EVENT, refresh);
   }, []);
   return (
-    <div class="notifications-wrap">
+    <div class="notifications-wrap" ref={ref}>
       <button
         class="icon-button"
         type="button"
@@ -482,7 +513,7 @@ function NotificationsMenu({
               <div>
                 <strong>{item.title}</strong>
                 <span>{item.body}</span>
-                <a href={item.href}>Open</a>
+                <a href={item.href} onClick={() => setOpen(false)}>Open</a>
               </div>
               <button class="icon-button" type="button" aria-label={`Dismiss ${item.title}`} onClick={() => { dismissNotice(item.id); setTick((value) => value + 1); }}>
                 <Icon name="close" size={14} />
@@ -720,9 +751,12 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
 
   return (
     <>
-      <a class="skip-link" href="#main-content">Skip to content</a>
+      <a class="skip-link" href="#main-content" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById('main-content')?.focus();
+      }}>Skip to content</a>
       <div class={`dashboard-shell${homeFocused ? ' is-home-focus' : ''}`}>
-        <Sidebar active={active} csrfToken={csrfToken} order={navigationOrder} hiddenPages={hiddenPages} serversEnabled={serversEnabled} onOrderChange={changeNavigationOrder} onHiddenPagesChange={dashboardPreferences.setHiddenPages} onServersEnabledChange={dashboardPreferences.setServersEnabled} />
+        <Sidebar active={active} status={liveStatus([data.overview.phase, data.inventory.phase, data.servers.phase])} csrfToken={csrfToken} order={navigationOrder} hiddenPages={hiddenPages} serversEnabled={serversEnabled} onOrderChange={changeNavigationOrder} onHiddenPagesChange={dashboardPreferences.setHiddenPages} onServersEnabledChange={dashboardPreferences.setServersEnabled} />
         <div class="dashboard-workspace">
           <Topbar section={active} hostname={hostname} refreshedAt={refreshedAt} user={user} notices={notices} onRefresh={data.refresh} onLogout={onLogout} theme={theme} onThemeChange={setTheme} />
           <MobileNav active={active} csrfToken={csrfToken} order={navigationOrder} hiddenPages={hiddenPages} serversEnabled={serversEnabled} />

@@ -25,7 +25,7 @@ Do not replace a missing Linux test with a permissive mock and call the behavior
 The workspace currently declares:
 
 - Rust edition 2024;
-- minimum Rust version 1.88;
+- minimum Rust version 1.100;
 - Node.js 22.12 or newer for frontend development only;
 - npm scripts in `frontend/package.json`.
 

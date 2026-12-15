@@ -32,14 +32,14 @@ const MAX_HOST_TEXT_BYTES: usize = 32_768;
 /// for a host overview.
 #[derive(Clone)]
 pub struct HostSampler {
-    inner: Arc<Mutex<SamplerState>>,
+    inner: Arc<Mutex<Option<SamplerState>>>,
     sample_in_flight: Arc<AtomicBool>,
 }
 
 struct SamplerState {
     system: System,
-    disks: Disks,
-    networks: Networks,
+    disks: Option<Disks>,
+    networks: Option<Networks>,
     last_cpu_refresh: Instant,
 }
 
@@ -132,28 +132,31 @@ pub struct HostSamplePermit {
 
 impl std::fmt::Display for HostSampleError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("host sampler mutex was poisoned")
+        formatter.write_str("host overview unavailable")
     }
 }
 
 impl std::error::Error for HostSampleError {}
 
+impl SamplerState {
+    fn initialize() -> Option<Self> {
+        let refreshes = RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::nothing().with_usage())
+            .with_memory(MemoryRefreshKind::everything());
+        Some(Self {
+            system: System::new_with_specifics(refreshes).ok()?,
+            disks: Disks::new().ok(),
+            networks: Networks::new().ok(),
+            last_cpu_refresh: Instant::now(),
+        })
+    }
+}
+
 impl HostSampler {
     #[must_use]
     pub fn new() -> Self {
-        let refreshes = RefreshKind::nothing()
-            .with_cpu(CpuRefreshKind::nothing().with_cpu_usage())
-            .with_memory(MemoryRefreshKind::everything());
-        let mut system = System::new_with_specifics(refreshes);
-        system.refresh_memory();
-        system.refresh_cpu_usage();
         Self {
-            inner: Arc::new(Mutex::new(SamplerState {
-                system,
-                disks: Disks::new(),
-                networks: Networks::new(),
-                last_cpu_refresh: Instant::now(),
-            })),
+            inner: Arc::new(Mutex::new(SamplerState::initialize())),
             sample_in_flight: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -171,7 +174,11 @@ impl HostSampler {
     }
 
     fn snapshot(&self) -> Result<HostOverview, HostSampleError> {
-        let mut state = self.inner.lock().map_err(|_| HostSampleError)?;
+        let mut guard = self.inner.lock().map_err(|_| HostSampleError)?;
+        if guard.is_none() {
+            *guard = SamplerState::initialize();
+        }
+        let state = guard.as_mut().ok_or(HostSampleError)?;
         state.system.refresh_memory();
 
         let cpu_usage = if state.last_cpu_refresh.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL
@@ -188,15 +195,15 @@ impl HostSampler {
 
         let architecture = System::cpu_arch();
         Ok(HostOverview {
-            hostname: System::host_name(),
-            operating_system: System::long_os_version().or_else(System::name),
+            hostname: System::host_name().ok(),
+            operating_system: System::long_os_version().or_else(|_| System::name()).ok(),
             architecture: if architecture.is_empty() {
                 env::consts::ARCH.to_owned()
             } else {
                 architecture
             },
-            kernel_version: System::kernel_version(),
-            uptime_seconds: System::uptime(),
+            kernel_version: System::kernel_version().ok(),
+            uptime_seconds: System::uptime().map_err(|_| HostSampleError)?,
             helix_version: VERSION.to_owned(),
             cpu: CpuOverview {
                 usage_percent: cpu_usage,
@@ -261,21 +268,16 @@ where
     (selected, discovered)
 }
 
-fn collect_storage_overview(disks: &mut Disks) -> StorageOverview {
-    if !sysinfo::IS_SUPPORTED_SYSTEM {
-        return StorageOverview {
-            availability: DiscoveryAvailability::Unavailable,
-            mounts: Vec::new(),
-            omitted_mounts: 0,
-            omitted_text_fields: 0,
-        };
-    }
+fn collect_storage_overview(disks: &mut Option<Disks>) -> StorageOverview {
+    let Some(disks) = disks else {
+        return storage_overview_from_samples(Vec::new(), false);
+    };
 
     // Storage-only refresh avoids device kind and I/O-stat probes. Because
     // linux-netdevs and linux-tmpfs remain disabled, sysinfo excludes those
     // potentially blocking/ephemeral mount classes before this list is built.
     disks.refresh_specifics(true, DiskRefreshKind::nothing().with_storage());
-    let samples = disks.list().iter().map(|disk| StorageMountSample {
+    let samples = disks.iter().map(|disk| StorageMountSample {
         name: strict_host_text(disk.name()),
         file_system: strict_host_text(disk.file_system()),
         mount_point: strict_host_text(disk.mount_point().as_os_str()),
@@ -344,13 +346,13 @@ where
     }
 }
 
-fn collect_network_overview(networks: &mut Networks) -> NetworkOverview {
-    if !sysinfo::IS_SUPPORTED_SYSTEM {
+fn collect_network_overview(networks: &mut Option<Networks>) -> NetworkOverview {
+    let Some(networks) = networks else {
         return network_overview_from_samples(Vec::new(), false);
-    }
+    };
 
     networks.refresh(true);
-    let samples = networks.list().iter().map(|(name, data)| {
+    let samples = networks.iter().map(|(name, data)| {
         let (addresses, discovered_address_count) = bounded_smallest(
             data.ip_networks()
                 .iter()
@@ -361,7 +363,7 @@ fn collect_network_overview(networks: &mut Networks) -> NetworkOverview {
             MAX_ADDRESSES_PER_INTERFACE,
         );
         NetworkInterfaceSample {
-            name: name.clone(),
+            name: name.to_string_lossy().into_owned(),
             addresses,
             discovered_address_count,
             total_received_bytes: data.total_received(),

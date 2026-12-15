@@ -1,282 +1,257 @@
 <p align="center">
-  <img src="docs/assets/helix-mark.png" width="112" height="112" alt="Helix logo">
+  <img src="docs/assets/helix-mark.png" width="104" height="104" alt="Helix">
 </p>
 
 <h1 align="center">Helix</h1>
 
 <p align="center">
-  <strong>One private dashboard for your Linux host, its storage, and your game servers.</strong>
+  <strong>A private dashboard for your Linux server, storage and games.</strong><br>
+  Check the host, run a game night and keep your notes and shortcuts in one place.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Riqqqque/Helix/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI status" src="https://github.com/Riqqqque/Helix/actions/workflows/ci.yml/badge.svg?branch=main&event=push"></a>
-  <a href="https://github.com/Riqqqque/Helix/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Riqqqque/Helix?color=71e6a3&label=release"></a>
-  <img alt="Private LAN" src="https://img.shields.io/badge/scope-private%20LAN-71e6a3">
-  <img alt="Rust MSRV: 1.88" src="https://img.shields.io/badge/rust-1.88%2B-71e6a3">
-  <a href="LICENSE"><img alt="License: AGPL-3.0-or-later" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-71e6a3"></a>
+  <a href="https://github.com/Riqqqque/Helix/releases/latest"><img alt="Latest published release" src="https://img.shields.io/github/v/release/Riqqqque/Helix?color=5277f5&amp;label=release"></a>
+  <a href="https://github.com/Riqqqque/Helix/actions/workflows/ci.yml"><img alt="CI on main" src="https://github.com/Riqqqque/Helix/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push"></a>
+  <a href="docs/SECURITY.md"><img alt="Private LAN" src="https://img.shields.io/badge/access-private%20LAN-547ad9"></a>
+  <a href="LICENSE"><img alt="License AGPL-3.0-or-later" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-704ed5"></a>
 </p>
 
 <p align="center">
   <a href="#install">Install</a> ·
-  <a href="https://github.com/Riqqqque/Helix/wiki">User guide</a> ·
-  <a href="https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace">Game servers</a> ·
-  <a href="https://github.com/Riqqqque/Helix/wiki/Automation-API">Automation API</a> ·
-  <a href="https://github.com/Riqqqque/Helix/releases">Releases</a> ·
-  <a href="PROGRESS.md">What is verified</a>
+  <a href="#game-servers">Games</a> ·
+  <a href="#backups-and-recovery">Backups</a> ·
+  <a href="#automation">API</a> ·
+  <a href="https://github.com/Riqqqque/Helix/wiki">Wiki</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 > [!CAUTION]
-> Helix is a private-LAN release, not a supported public-internet product. Keep
-> it on a network you control, do not expose the dashboard directly to the
-> internet, and do not treat it as the only copy of important data. Read
-> [PROGRESS.md](PROGRESS.md) for what is verified and what is not.
+> Keep the dashboard on a network you control. Its default connection uses
+> HTTP. Never forward the dashboard port to the internet. For remote access,
+> use a [private VPN](https://github.com/Riqqqque/Helix/wiki/Getting-Started#using-helix-away-from-home).
 
-## What Helix is
+## Start here
 
-Helix runs your game servers, watches your host, finds what is filling a drive,
-and keeps the everyday controls for one Linux machine in a single fast web
-dashboard. It pairs a responsive Preact interface with an unprivileged Rust
-service and a narrow, typed Linux broker, so useful host controls never turn the
-browser into a root shell.
+| I want to… | Open |
+| --- | --- |
+| Put shortcuts, notes and live graphs on my start page | [Home → Edit layout](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home) |
+| Find what filled a drive | [Storage → Analyze space](https://github.com/Riqqqque/Helix/wiki/Storage-and-Files) |
+| Start a game server or bring one over from AMP or Pterodactyl | [Servers → New server](#game-servers) · [Migration guide](https://github.com/Riqqqque/Helix/wiki/Server-Migration) |
+| Check service health, ports and Linux updates | [Overview, Network and Host](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates) |
+| Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
+| Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-Game servers run as isolated Docker containers under their own numeric users.
-They keep running when the dashboard is closed, and every risky change — a
-software update, a restore, a copy between servers — takes a verified backup
-first and restores it automatically if the server does not come back.
+## What’s new in 1.14.0
 
-## Highlights
+This README follows the `1.14.0` source tree. The installer uses the
+[latest published release](https://github.com/Riqqqque/Helix/releases/latest).
+If you’re on [v1.13.0](https://github.com/Riqqqque/Helix/releases/tag/v1.13.0),
+the following changes require an update.
 
-### Game servers
-
-- **Minecraft** on Paper, Purpur, Folia, Leaves, Pufferfish, Fabric, Quilt,
-  Forge, NeoForge, Vanilla, [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin),
-  or your own JAR, with Modrinth and CurseForge plugins, mods, and
-  [modpack servers](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#marketplace).
-- **[Hytale](https://github.com/Riqqqque/Helix/wiki/Hytale)**,
-  **[Valheim](https://github.com/Riqqqque/Helix/wiki/Valheim)**, V Rising,
-  Terraria and tModLoader, Palworld, Satisfactory, Project Zomboid, 7 Days to
-  Die, Rust, Sons of the Forest, Factorio, Don't Starve Together, and Vintage
-  Story, each with its own ports, settings, and backups.
-- **Console, logs, files, settings, and performance** for every server, with
-  console history that survives browser closes and restarts.
-- **Player analytics** for Minecraft: who played, how long, peak and average
-  players, and when your server is busiest, measured every minute on the host.
-- **Server software updates** in three plain choices — update build, change
-  version, or repair files — each behind a full backup with automatic rollback.
-- **Ports that match the game.** Extra ports for voice chat, web maps, or
-  Bedrock players come with presets for the software you run, and collision-safe
-  port pools pick free numbers automatically.
-- **[Backups without downtime](https://github.com/Riqqqque/Helix/wiki/Backups)**:
-  a running Minecraft server is archived while players stay connected. Backups
-  compress on several cores, leave out logs and caches, and are checked before
-  they are kept. Keep rules, recoverable deletion, and a trash that empties
-  itself after the days you choose.
-- **[Safe deploys](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes)**:
-  upload plugins and configs while the server runs; they wait until the next
-  restart, or one Deploy call backs up, installs, restarts, checks the server
-  is ready, and puts the old files back if it does not come up.
-- **[Copy a setup between servers](https://github.com/Riqqqque/Helix/wiki/Copying-Between-Servers)**
-  — promote a finished test server to your public one: plugins and their
-  settings, mods, configuration, datapacks, and optionally worlds. Player data
-  stays where it is unless you ask for it.
-- **[Bring servers in from AMP or Pterodactyl](https://github.com/Riqqqque/Helix/wiki/Server-Migration)**
-  with the same Minecraft version, the same port, and the same add-on ports, so
-  players join exactly as before.
-
-### Automation
-
-- **[Server API tokens](https://github.com/Riqqqque/Helix/wiki/Server-API-Tokens)**
-  scoped to exact servers, with a one-click **Full access** option, expiry you
-  choose (including never), and **View token** to see a token again after
-  confirming your password.
-- Tokens can run everything a server needs — files and uploads, console,
-  lifecycle, settings, updates, backups, marketplace installs, and transfers —
-  and never reach host controls.
-- A documented [OpenAPI contract](docs/openapi.json), a
-  [full API reference](https://github.com/Riqqqque/Helix/wiki/Automation-API),
-  a Python client, `job_wait` instead of polling, and an audit trail for every
-  token call.
-- Jobs for the same server wait in line and say what they are waiting for
-  instead of failing.
-
-### Host, storage, and network
-
-- Live CPU, memory, disk, network, process, service, Docker, and Helix views,
-  plus a Security center that explains each protection before you change it.
-- Storage browsing, text editing, recoverable deletion, and cancellable
-  largest-file and largest-folder analysis inside the roots you configure.
-- Safe Docker cleanup (build cache, dangling images, unused networks) on demand
-  or on a schedule — never containers, volumes, or named images.
-- Private and public addresses, listeners, Docker publications, UFW state with
-  exact Helix-owned rules and Undo, and plain router-forwarding instructions.
-- Selected APT updates with held-package, disk, and no-removal guards, scheduled
-  or recurring host reboots with workload checks, and a **SHA-256-pinned Helix
-  updater** that rebuilds from a published release without touching game
-  containers.
-
-### Your dashboard
-
-- Multiple named Home layouts with drag-and-drop, resizable widgets for the
-  clock, host, graphs, servers, storage, Docker, weather, notes, shortcuts, and
-  the globe, plus export and import.
-- Hooks for Plex, Tailscale, Jellyfin, Pterodactyl Wings, Docker, Portainer, and
-  systemd services, with exact one-click installs on eligible Debian and Ubuntu
-  hosts.
-- An optional non-root Linux terminal that asks for your password for every
-  session and records nothing.
-- [Strands](https://github.com/Riqqqque/Helix/wiki/Building-Strands): shareable
-  `.strand.zip` pages and widgets that run isolated and call only what they
-  declare.
-- System, Midnight, OLED, and Light themes with custom colors, and preferences
-  that follow you between browsers.
+- **Home protects conflicting edits.** If two browsers change the same Home,
+  Helix tries to keep both versions. If they won’t fit, sync pauses and you
+  can export your edits. Clearing a name while typing keeps the Home and its
+  note pages intact.
+- **Game icons come with Helix.** All 14 games have local icons. Your uploaded
+  images and selected presets take priority, including on modpack servers.
+- **Calcite joins the Minecraft choices.** Try a fresh Java Edition 26.4
+  world on the [Calx server](https://calcitemc.com/). [Read the nightly limits](#calcite-nightly)
+  before choosing it.
 
 ## Install
 
-Helix is made for a headless Linux server. SSH in and run one command:
+Use a 64-bit Linux host (x86-64 or ARM64) with systemd, a private IPv4 address
+and sudo access. Allow about 10 GB of free disk space and 4 GB of RAM for the
+first build, plus room for your games. Docker Engine and the Compose plugin
+build Helix on the host. The installer can add them if needed.
+
+From an SSH session, run the [installer](scripts/install.sh) on the server.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Riqqqque/Helix/main/scripts/install.sh | sudo bash
 ```
 
-The installer checks the server, offers to install Docker if it is missing,
-downloads the latest release and verifies its SHA-256 checksum, detects the
-server's private address, writes every setting, builds and starts Helix, and
-finishes with:
+1. Confirm the private address and the network allowed to open Helix. The
+   dashboard uses port `3100` by default.
+2. Wait for **Helix is running**. Open the exact address printed by the
+   installer from a browser on that network.
+3. Use the one-time token within 15 minutes to create the owner account.
+   Save the password in a password manager. There’s no password reset.
 
-```text
-Helix is running.
+The installer checks downloaded release archives against the published
+SHA-256 checksum. Release files do not carry an independent signature.
 
-  Open http://192.168.1.50:3100 from any computer on 192.168.1.0/24.
-  One-time owner setup token: …
+<details>
+<summary><strong>Installation options and troubleshooting</strong></summary>
+
+Pass options after `sudo bash -s --`. For example, to diagnose an existing
+installation without starting an upgrade, run the health check.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Riqqqque/Helix/main/scripts/install.sh | sudo bash -s -- --check
 ```
 
-Open that address from your laptop, paste the token, and create your login.
+The check reports Docker, the broker, both containers and the dashboard
+address. If the owner token expired before setup, replace `--check` with
+`--new-token`.
 
-**You need** a 64-bit Linux server (x86_64 or ARM64) with systemd, Docker Engine
-with the Compose plugin (or let the installer add it), a private network address,
-and about 10 GB of disk and 4 GB of RAM for the first build. No Rust, Node.js, or
-desktop on the server — everything builds inside Docker. Tested on fresh Ubuntu
-22.04 and 24.04 machines in CI.
-
-Useful options, passed after `| sudo bash -s --`:
-
-| Option | Use it to |
+| Option | Purpose |
 | --- | --- |
-| `--yes` | Install without questions (cloud-init, Ansible, provisioning scripts) |
-| `--storage /mnt/media` | Let Helix browse and manage another folder; repeatable |
-| `--lan-ip`, `--cidr`, `--port` | Override the detected address, client network, or port 3100 |
-| `--terminal-user USER` | Turn on the in-browser terminal for an existing login |
-| `--install-docker`, `--open-firewall` | Pre-approve installing Docker and the UFW rule |
-| `--check` | Diagnose an install: Docker, broker, containers, and the dashboard address |
-| `--uninstall` | Remove Helix but keep game servers, worlds, and backups |
+| `--version vX.Y.Z` | Choose a published release |
+| `--lan-ip`, `--cidr`, `--port` | Choose the bind address, allowed network and port |
+| `--storage DIR` | Allow file management in an extra directory. Repeat for each directory |
+| `--terminal-user USER` | Enable the terminal for an existing non-root user |
 
-Re-running the installer repairs or upgrades in place and keeps your data. After
-that, update from **Host → Update Helix** in the dashboard: it rebuilds Helix and
-its host broker from the pinned release, health-checks, rolls back on failure,
-and leaves game servers running. The full walkthrough, including Tailscale for
-access away from home, is in
-[Getting Started](https://github.com/Riqqqque/Helix/wiki/Getting-Started).
+For other configurations, see [installation options](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration),
+[manual container deployment](docs/CONTAINER-DEPLOYMENT.md) and
+[troubleshooting](https://github.com/Riqqqque/Helix/wiki/Troubleshooting-and-FAQ).
 
-### Other ways to run it
+</details>
 
-- **Manual deployment** — every step the installer performs, for operators who
-  want to review or customise each piece:
-  [Container deployment](docs/CONTAINER-DEPLOYMENT.md).
-- **Dashboard only** — `./scripts/install-from-source.sh` from a clone installs
-  the web service on loopback without game servers or host controls.
-- **Loopback preview** from a local `cargo`/`npm` build on Windows, macOS, or
-  Linux, for development.
+## Game servers
 
-## How it fits together
+Choose **Servers → New server**, select the game and set memory and ports.
+Each Helix-managed game runs in its own Docker container and keeps running
+when you close the browser. Share the game’s address and port with players.
+Keep the dashboard address private.
+
+| Game | Setup notes |
+| --- | --- |
+| <img src="frontend/public/game-icons/minecraft.png" width="20" alt=""> Minecraft | Vanilla, Paper and forks, Fabric, Quilt, Forge, NeoForge, custom JARs, [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin) or [Calcite](#calcite-nightly) |
+| <img src="frontend/public/game-icons/hytale.png" width="20" alt=""> [Hytale](https://github.com/Riqqqque/Helix/wiki/Hytale) | Official dedicated server with device sign-in |
+| <img src="frontend/public/game-icons/valheim.jpg" width="20" alt=""> [Valheim](https://github.com/Riqqqque/Helix/wiki/Valheim) | Dedicated server with Thunderstore mods |
+| <img src="frontend/public/game-icons/vrising.jpg" width="20" alt=""> V Rising | Windows server under Wine, with separate game and query ports |
+| <img src="frontend/public/game-icons/terraria.jpg" width="20" alt=""> Terraria | Vanilla or tModLoader |
+| <img src="frontend/public/game-icons/palworld.jpg" width="20" alt=""> Palworld | Steam dedicated server with community listing |
+| <img src="frontend/public/game-icons/satisfactory.jpg" width="20" alt=""> Satisfactory | TCP and UDP game traffic plus a beacon port |
+| <img src="frontend/public/game-icons/project_zomboid.jpg" width="20" alt=""> Project Zomboid | Helix generates an admin password if you leave it blank |
+| <img src="frontend/public/game-icons/seven_days_to_die.jpg" width="20" alt=""> 7 Days to Die | Game port and two additional UDP ports |
+| <img src="frontend/public/game-icons/rust.jpg" width="20" alt=""> Rust | Game, query and RCON ports |
+| <img src="frontend/public/game-icons/sons_of_the_forest.jpg" width="20" alt=""> Sons of the Forest | Windows server under Wine |
+| <img src="frontend/public/game-icons/factorio.jpg" width="20" alt=""> Factorio | Official headless server. Public listing requires a Factorio account token |
+| <img src="frontend/public/game-icons/dont_starve_together.jpg" width="20" alt=""> Don’t Starve Together | Separate Caves port and Klei cluster token for public listing |
+| <img src="frontend/public/game-icons/vintage_story.png" width="20" alt=""> Vintage Story | Official .NET dedicated server |
+
+The [server guide](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace)
+covers port choices, Minecraft player analytics, Modrinth and CurseForge.
+To move a tested configuration to another server, choose which files to
+[copy between servers](https://github.com/Riqqqque/Helix/wiki/Copying-Between-Servers).
+
+### Calcite nightly
+
+Choose **Servers → New server → Minecraft → Calcite**. Helix runs
+[ellipog/Calcite](https://github.com/ellipog/calcite), written in Calx,
+using the official Linux x86-64 and ARM64 container image pinned to
+[nightly-2026-12-14](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-14).
+Players join with Minecraft Java Edition 26.4 over TCP. The server runs
+without a JVM.
+
+Use a fresh world for this experimental build. The **Add-ons** tab can
+install compatible Modrinth data packs while the server is stopped.
+Java mods, Bukkit and Paper plugins, modpacks and automatic world migration
+are unavailable. See [Calcite setup and recovery](https://github.com/Riqqqque/Helix/wiki/Calcite).
+
+## Backups and recovery
+
+Keep an independent copy off the host and test restoring it. Choose the
+backup that covers the data you need.
+
+| What to protect | How to save it |
+| --- | --- |
+| A Home layout, including notes and shortcuts | **Home → Homes → Export** saves a private JSON file for the selected Home. Repeat for each layout. |
+| A game world and its server files | Open the server’s **Backups → Back up now**. [Backup modes](https://github.com/Riqqqque/Helix/wiki/Backups) explain when players can stay connected and when the game must stop. |
+| Accounts, sessions, preferences and token records | Take a verified dashboard database snapshot with the command below. |
+| The complete installation | Preserve configuration, keys, game definitions, worlds and backups separately. Follow the [recovery inventory](https://github.com/Riqqqque/Helix/wiki/Security-and-Recovery). |
+
+For the standard container installation, run this on the Linux host.
+
+```bash
+sudo docker exec server-dashboard /app/bin/helixctl --config /app/config/helix.toml \
+  backup-state "/var/lib/helix-backups/helix-state-$(date -u +%Y%m%dT%H%M%SZ).db"
+```
+
+Look for **Verified state snapshot written**. The host file is under
+`/srv/helix/dashboard/backups/`. A snapshot excludes the token vault key
+and game data. Restrict access to the snapshot and protect the key separately.
+Full recovery still requires manual steps.
+
+To upgrade, save a snapshot first, then use **Host → Update Helix**.
+The dashboard restarts during the update. Review the
+[update and rollback procedure](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates)
+and check the new version in **Overview**.
+
+## Automation
+
+Create a [server API token](https://github.com/Riqqqque/Helix/wiki/Server-API-Tokens)
+for the servers and operations a script needs. A deployment can stage files
+while players are online, back up the server, apply the changes and check
+readiness. The Python client’s `wait_for_job()` follows the job until it
+finishes or the timeout expires.
+
+[Deployment walkthrough](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes)
+· [API reference](https://github.com/Riqqqque/Helix/wiki/Automation-API)
+· [OpenAPI](docs/openapi.json)
+· [Python client](examples/integrations/helix_client.py)
+
+## Development
+
+The Preact dashboard calls `helixd`, an unprivileged Rust service that stores
+dashboard state in SQLite. A separate Linux broker, `helix-privd`, handles
+host controls through a fixed set of operations. Read the
+[architecture](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works)
+and [security model](docs/SECURITY.md) before changing those boundaries.
+
+<details>
+<summary><strong>How requests reach the host</strong></summary>
 
 ```mermaid
 flowchart LR
-  Browser[Web dashboard] --> Gateway[Private gateway]
-  Tools[Scripts and build pipelines] -->|scoped server token| Gateway
-  Gateway --> Daemon[helixd]
-  Daemon --> State[(State, preferences, encrypted token copies)]
-  Daemon -->|typed local protocol| Broker[helix-privd]
-  Daemon -->|one-use authenticated bridge| Terminal[Unprivileged Linux PTY]
-  Broker --> Host[Linux host controls]
-  Broker --> Native[Helix game servers in Docker]
-  Broker -->|optional loopback API| AMP[AMP-managed servers]
+  Browser[Dashboard] --> Gateway[Private gateway]
+  Script[Automation] -->|Server token| Gateway
+  Gateway --> API[helixd]
+  API --> State[(SQLite)]
+  API -->|Local socket| Broker[helix-privd]
+  API -->|Optional| Shell[Non-root terminal]
+  Broker --> Host[Host controls]
+  Broker --> Games[Game containers]
 ```
 
-`helixd` stays unprivileged. `helix-privd` accepts a closed set of typed
-operations, checks configured roots and exact object identities, writes inside
-server folders without following links, and has no general root-shell call.
-Read [How Helix works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works)
-for the longer walkthrough and [Security](docs/SECURITY.md) for the boundaries.
+The [frontend](frontend) calls the [HTTP API](crates/helix-api).
+The [state crate](crates/helix-state) manages migrations and database
+snapshots. The [broker](crates/helix-privd) owns the game runtimes,
+file operations and host integrations.
 
-## Honest limits
+</details>
 
-Helix does not currently:
+For the full workspace, use Linux, the [pinned Rust toolchain](rust-toolchain.toml)
+and Node.js 22.12 or newer. From the repository root, run the checks below.
 
-- expose the dashboard publicly, bypass CGNAT, configure routers without
-  compatible UPnP, or prove a game port is reachable from outside;
-- disable or reset UFW, or change its default policies;
-- perform broad unattended upgrades or promise package rollback — only exact,
-  selected APT candidates, and Linux never reboots on its own;
-- sign its release artifacts independently; the updater verifies the published
-  SHA-256 checksum of a numbered GitHub release;
-- sign in to Tailscale for you, copy a full client modpack, or use CurseForge
-  without your own API key;
-- provide MFA or a public-network security review;
-- run portable Wasm Strands or native Strand sidecars; or
-- replace independent, off-host backups and restore drills.
-
-Unsupported states are shown as unsupported instead of pretending to succeed.
-
-## Build from source
-
-```text
+```bash
 cargo fmt --all -- --check
+cargo build --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-targets --all-features
-
-cd frontend
-npm ci --no-audit --no-fund
-npm run check
+(cd frontend && npm ci --no-audit --no-fund && npm run check)
 ```
 
-Building the web service alone does not configure the broker or grant host
-authority. Use disposable data and follow [Development](docs/DEVELOPMENT.md) or
-[Container deployment](docs/CONTAINER-DEPLOYMENT.md).
+To try this checkout on a disposable Linux host, run
+`sudo bash scripts/install.sh --source "$PWD"` from the repository root.
+This installs services and builds from the local tree. Use separate test data.
 
-## Repository guide
-
-| Path | Responsibility |
-| --- | --- |
-| `crates/helixd` | Unprivileged daemon composition and lifecycle |
-| `crates/helix-api` | HTTP, authentication, capabilities, server tokens, and broker calls |
-| `crates/helix-privd` | Typed Linux broker: game servers, transfers, AMP bridge, storage, network, and host controls |
-| `crates/helix-terminal` | Framed unprivileged PTY bridge for the optional terminal |
-| `crates/helix-state` | SQLite state, preferences, migrations, backups, and integrity |
-| `crates/helix-secrets` | Envelope encryption for secrets kept at rest |
-| `crates/helix-auth` | Identity, password, session, and token primitives |
-| `crates/helix-strand-kit` | Strand scaffolding, packing, and validation |
-| `crates/helix-system` | Bounded read-only host discovery |
-| `frontend` | Preact UI, adapters, styling, and tests |
-| `deploy` / `compose.yaml` | Private-LAN broker and container deployment |
-| `docs` | Architecture, security, API, recovery, and operator guides |
-
-Useful starting points:
-
-- [Wiki](https://github.com/Riqqqque/Helix/wiki) — the operator guide
-- [Changelog](CHANGELOG.md) — what changed in each release
-- [Progress](PROGRESS.md) — what is implemented and what is verified
-- [Automation API](https://github.com/Riqqqque/Helix/wiki/Automation-API), [server tokens](docs/SERVER-TOKENS.md), and [API contract](docs/API.md)
-- [Security model](docs/SECURITY.md) and [security policy](SECURITY.md)
-- [Roadmap](ROADMAP.md) and [next work](NEXT.md)
+[Development guide](docs/DEVELOPMENT.md)
+· [Build a Strand](https://github.com/Riqqqque/Helix/wiki/Building-Strands)
+· [Verification history](PROGRESS.md)
+· [Roadmap](ROADMAP.md)
+· [Report a security issue](SECURITY.md)
 
 ## License
 
-Helix is versioned as `1.13.0` and licensed under the
+Helix is licensed under the
 [GNU Affero General Public License v3.0 or later](LICENSE).
+If you modify Helix and let users interact with that modified version over a
+network, the AGPL requires offering those users the corresponding source under
+the same terms.
 
-Public source availability does not mean production support, stable
-compatibility, or a completed security review. If you modify Helix and let users
-interact with that modified version over a network, the AGPL requires offering
-those users the corresponding source under the same terms.
+[Game icons](docs/game-icons.md) belong to their respective rights holders.
 
 Copyright © 2026 Rique.

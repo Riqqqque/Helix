@@ -308,7 +308,7 @@ impl HelixUpdateManager {
                 &rollback_dir.join("helix-terminald"),
             )?;
         }
-        let _ = self.backup_state_snapshot();
+        self.backup_state_snapshot()?;
 
         progress("Building Helix dashboard, gateway, and broker images", 45);
         let image_tag = plan.version.clone();
@@ -722,7 +722,7 @@ impl HelixUpdateManager {
 
     fn backup_state_snapshot(&self) -> Result<(), String> {
         let destination = format!("/var/lib/helix-backups/helix-update-{}.db", now_unix_ms());
-        match self.docker(
+        self.docker(
             &[
                 "exec".to_owned(),
                 self.host.dashboard_container.clone(),
@@ -733,15 +733,9 @@ impl HelixUpdateManager {
                 destination,
             ],
             Duration::from_secs(60),
-        ) {
-            Ok(_) => Ok(()),
-            Err(error) => {
-                tracing_log(&format!(
-                    "Helix update continues without a dashboard state snapshot: {error}"
-                ));
-                Ok(())
-            }
-        }
+        )
+        .map(|_| ())
+        .map_err(|error| format!("Helix update stopped before installation because the dashboard backup failed: {error}"))
     }
 
     fn require_tools(&self) -> Result<(), String> {
@@ -1469,10 +1463,6 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-fn tracing_log(message: &str) {
-    eprintln!("{message}");
-}
-
 fn default_github_owner() -> String {
     "Riqqqque".to_owned()
 }
@@ -1512,6 +1502,17 @@ fn default_finalize_unit() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_dashboard_snapshot_blocks_the_update() {
+        let host = HostControlConfig {
+            docker_binary: PathBuf::from("/bin/false"),
+            ..HostControlConfig::default()
+        };
+        let updates = HelixUpdateManager::new(HelixUpdateConfig::default(), host, None).unwrap();
+        let error = updates.backup_state_snapshot().unwrap_err();
+        assert!(error.contains("dashboard backup failed"));
+    }
 
     #[test]
     fn compose_env_file_prefers_dot_env_then_the_recorded_env_file() {

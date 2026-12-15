@@ -124,8 +124,8 @@ find_free_loopback_port() {
 
 install_rustup_toolchain() {
   command -v curl >/dev/null 2>&1 || fail "curl is required to install Rust with rustup"
-  printf 'Installing Rust 1.88 with rustup into %s/.cargo ...\n' "$HOME"
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0
+  printf 'Installing Rust 1.100 with rustup into %s/.cargo ...\n' "$HOME"
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1
   if [[ -f "$HOME/.cargo/env" ]]; then
     # shellcheck source=/dev/null
     . "$HOME/.cargo/env"
@@ -223,9 +223,9 @@ rpm_installer() {
 
 print_rust_and_node() {
   cat <<'EOF'
-Rust 1.88 or newer (rustup, not a distro rustc that is too old):
+Rust 1.100 or newer (rustup, not a distro rustc that is too old):
 
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88.0
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1
   . "$HOME/.cargo/env"
 
 Node.js 22.12 or newer and npm. Distro packages are fine when they meet that
@@ -472,7 +472,7 @@ rustc_is_new_enough() {
   [[ "$rust_version" =~ ^([0-9]+)\.([0-9]+) ]] || return 1
   rust_major="${BASH_REMATCH[1]}"
   rust_minor="${BASH_REMATCH[2]}"
-  ((rust_major > 1)) || ((rust_major == 1 && rust_minor >= 88))
+  ((rust_major > 1)) || ((rust_major == 1 && rust_minor >= 100))
 }
 
 node_is_new_enough() {
@@ -568,19 +568,19 @@ fi
 if ! rustc_is_new_enough; then
   if is_interactive; then
     if command -v rustc >/dev/null 2>&1; then
-      printf 'Rust 1.88 or newer is required (found rustc %s).\n' "$(rustc --version | awk '{print $2}')"
+      printf 'Rust 1.100 or newer is required (found rustc %s).\n' "$(rustc --version | awk '{print $2}')"
     else
-      printf 'Rust 1.88 or newer is required and rustc is not installed.\n'
+      printf 'Rust 1.100 or newer is required and rustc is not installed.\n'
     fi
-    if ask_yes_no "Install Rust 1.88 with rustup into your home directory?" y; then
+    if ask_yes_no "Install Rust 1.100 with rustup into your home directory?" y; then
       install_rustup_toolchain
     fi
   fi
   if ! rustc_is_new_enough; then
     if command -v rustc >/dev/null 2>&1; then
-      printf 'error: Rust 1.88 or newer is required (found rustc %s)\n' "$(rustc --version | awk '{print $2}')" >&2
+      printf 'error: Rust 1.100 or newer is required (found rustc %s)\n' "$(rustc --version | awk '{print $2}')" >&2
     else
-      printf 'error: Rust 1.88 or newer is required\n' >&2
+      printf 'error: Rust 1.100 or newer is required\n' >&2
     fi
     print_rust_and_node >&2
     exit 1

@@ -142,6 +142,32 @@ const installResult = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('marketplace contracts', () => {
+  it('binds Calcite to Modrinth data packs, the default world and ZIP results', () => {
+    const pack = {
+      minecraft_version: '26.4', server_software: 'Calcite', content_kind: 'datapack',
+      accepted_loaders: ['datapack'], install_directory: 'world/datapacks',
+    };
+    const hit = { ...searchPage.hits[0], web_url: 'https://modrinth.com/datapack/demo' };
+    const page = parseMarketplaceSearchPage({ ...searchPage, compatibility: pack, hits: [hit] });
+    expect(marketplaceResponseMatchesServer(page.instanceId, page.compatibility, {
+      ...server, software: 'Calcite', minecraftVersion: '26.4',
+    })).toBe(true);
+    expect(() => parseMarketplaceSearchPage({
+      ...searchPage, compatibility: pack, hits: [{ ...hit, provider: 'curseforge' }],
+    })).toThrow(/Modrinth/);
+    expect(() => parseMarketplaceSearchPage({
+      ...searchPage, compatibility: { ...pack, install_directory: 'mods' },
+    })).toThrow(/directory/);
+    const result = {
+      ...installResult, installed_projects: [{ ...installResult.installed_projects[0], filename: 'demo.zip' }],
+      dependency_count: 0, server_was_running: false, restart_required: false,
+    };
+    expect(parseMarketplaceInstallResult(result).installedProjects[0]?.filename).toBe('demo.zip');
+    expect(() => parseMarketplaceInstallResult({
+      ...result, installed_projects: [{ ...result.installed_projects[0], filename: '../demo.zip' }],
+    })).toThrow(/filename/);
+  });
+
   it('parses search and project results without accepting incompatible versions', () => {
     const page = parseMarketplaceSearchPage(searchPage);
     const detail = parseMarketplaceProjectDetail(projectDetail);

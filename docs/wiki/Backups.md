@@ -8,6 +8,17 @@ rules, and the backup trash.
 Backups for imported AMP servers stay in AMP. See
 [Servers and Marketplace](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#imported-amp-servers).
 
+## What are you protecting?
+
+| Data | Make this copy |
+| --- | --- |
+| Game world, configuration and player files | Use the server's **Backups** tab below. |
+| Dashboard account, saved notes, shortcuts and layouts | Run [the dashboard state backup](https://github.com/Riqqqque/Helix/wiki/Security-and-Recovery#backing-up-helixs-own-state). |
+| Edits still waiting to sync | [Export the affected Home](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync) from the editing browser. |
+
+Keep a second copy outside the host and check that it restores. A local
+archive on the same disk can disappear with the original.
+
 ## Back up now
 
 Open a server, choose the **Backups** tab, then **Back up now**. The backup runs
@@ -20,9 +31,9 @@ running:
 
 | Server | What happens | Result `mode` |
 | --- | --- | --- |
-| Running Java Minecraft (Paper, Purpur, Folia, Leaves, Pufferfish, Fabric, Quilt, Forge, NeoForge, Vanilla, modpacks, custom JAR) | Live backup. Players stay connected. | `live` |
-| Running Minecraft whose console does not answer | Stop, back up, start again. | `stopped` |
-| Running Pumpkin, Hytale, Valheim, V Rising, Terraria, Palworld, and the other games | Stop, back up, start again. | `stopped` |
+| Running JVM Minecraft (Paper, Purpur, Folia, Leaves, Pufferfish, Fabric, Quilt, Forge, NeoForge, Vanilla, modpacks, custom JAR) | Live backup. Players stay connected. | `live` |
+| Running JVM Minecraft whose console does not answer | Stop, back up, start again. | `stopped` |
+| Running Calcite, Pumpkin, Hytale, Valheim, V Rising, Terraria, Palworld, and the other games | Stop, back up, start again. | `stopped` |
 | Any stopped server | Back up. The server stays stopped. | `offline` |
 
 The job result includes `backup_id`, `mode`, and any backups the keep rules moved
@@ -30,8 +41,8 @@ to the trash (`retention_trashed`).
 
 ## Live backups for Minecraft
 
-A running Java Minecraft server is backed up without a restart. Helix talks to it
-through its private console (RCON on the host's loopback address):
+Helix first tries a live backup for a running JVM Minecraft server. It uses
+the server's private console (RCON on the host's loopback address).
 
 1. `save-off` turns off autosave, so the game stops writing world files.
 2. `save-all flush` writes everything in memory to disk. Helix waits up to two
@@ -54,12 +65,13 @@ If the archive finished but Minecraft did not confirm `save-on`, the job fails
 with the backup ID and asks you to run `save-on` in the Console. The backup
 itself is kept.
 
-Helix does not use live backups for Pumpkin, so a running Pumpkin server always
-takes the stop path. So do Hytale, Valheim, and the other non-Minecraft games.
+[Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) and [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin) use stopped backups even
+when the console answers. Schedule downtime for them, Hytale, Valheim and
+the other non-Minecraft games.
 
 ## What is left out
 
-Minecraft backups (including Pumpkin) leave out folders the game recreates on its
+Minecraft backups (including Calcite and Pumpkin) leave out folders the game recreates on its
 own:
 
 | Left out | Why |

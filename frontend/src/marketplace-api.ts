@@ -1,6 +1,6 @@
 import { ApiError, expectArray, expectNumber, expectRecord, expectString, requestJson } from './api';
 
-export type MarketplaceContentKind = 'plugin' | 'mod';
+export type MarketplaceContentKind = 'plugin' | 'mod' | 'datapack';
 export type MarketplaceVersionChannel = 'release' | 'beta' | 'alpha';
 export type MarketplaceProvider = 'modrinth' | 'curseforge';
 export type MarketplaceCatalog = 'content' | 'modpacks';
@@ -19,7 +19,7 @@ export interface MarketplaceCompatibility {
   serverSoftware: string;
   contentKind: MarketplaceContentKind;
   acceptedLoaders: string[];
-  installDirectory: 'plugins' | 'mods';
+  installDirectory: 'plugins' | 'mods' | 'world/datapacks';
 }
 
 export interface MarketplaceSearchHit {
@@ -140,10 +140,11 @@ export interface MarketplaceInstallJob {
 interface MarketplaceProfile {
   contentKind: MarketplaceContentKind;
   acceptedLoaders: readonly string[];
-  installDirectory: 'plugins' | 'mods';
+  installDirectory: 'plugins' | 'mods' | 'world/datapacks';
 }
 
 const profiles: Record<string, MarketplaceProfile> = {
+  calcite: { contentKind: 'datapack', acceptedLoaders: ['datapack'], installDirectory: 'world/datapacks' },
   paper: { contentKind: 'plugin', acceptedLoaders: ['paper', 'spigot', 'bukkit'], installDirectory: 'plugins' },
   purpur: { contentKind: 'plugin', acceptedLoaders: ['purpur', 'paper', 'spigot', 'bukkit'], installDirectory: 'plugins' },
   folia: { contentKind: 'plugin', acceptedLoaders: ['folia'], installDirectory: 'plugins' },
@@ -240,7 +241,7 @@ function marketplaceUrl(record: Record<string, unknown>, key: string, context: s
   const value = optionalHttpsUrl(record, key, context);
   if (value === null) throw new ApiError(`${context} returned a missing ${key} value.`);
   const parsed = new URL(value);
-  if (parsed.hostname === 'modrinth.com' && /^\/(?:plugin|mod)\//u.test(parsed.pathname)) return value;
+  if (parsed.hostname === 'modrinth.com' && /^\/(?:plugin|mod|datapack)\//u.test(parsed.pathname)) return value;
   if (
     parsed.hostname === 'www.curseforge.com'
     && /^\/minecraft\/(?:mc-mods|bukkit-plugins|modpacks)\//u.test(parsed.pathname)
@@ -283,9 +284,10 @@ function marketplaceImageUrl(record: Record<string, unknown>, key: string, conte
 
 function parseCompatibility(value: unknown): MarketplaceCompatibility {
   const root = expectRecord(value, 'marketplace compatibility');
-  const contentKind = literal(root, 'content_kind', 'marketplace compatibility', ['plugin', 'mod'] as const);
-  const installDirectory = literal(root, 'install_directory', 'marketplace compatibility', ['plugins', 'mods'] as const);
-  if ((contentKind === 'plugin') !== (installDirectory === 'plugins')) {
+  const contentKind = literal(root, 'content_kind', 'marketplace compatibility', ['plugin', 'mod', 'datapack'] as const);
+  const installDirectory = literal(root, 'install_directory', 'marketplace compatibility', ['plugins', 'mods', 'world/datapacks'] as const);
+  if ((contentKind === 'plugin') !== (installDirectory === 'plugins')
+    || (contentKind === 'datapack') !== (installDirectory === 'world/datapacks')) {
     throw new ApiError('Marketplace compatibility returned an inconsistent install directory.');
   }
   return {
@@ -323,11 +325,15 @@ export function parseMarketplaceSearchPage(value: unknown): MarketplaceSearchPag
   const root = expectRecord(value, 'marketplace search');
   if (nonnegative(root, 'schema_version', 'marketplace search') !== 1) throw new ApiError('Marketplace search returned an unsupported schema.');
   const limit = expectNumber(root, 'limit', 'marketplace search', { integer: true, minimum: 1, maximum: 50 });
+  const compatibility = parseCompatibility(root.compatibility);
   const hits = expectArray(root, 'hits', 'marketplace search', 50).map(parseSearchHit);
+  if (compatibility.contentKind === 'datapack' && hits.some((hit) => hit.provider !== 'modrinth')) {
+    throw new ApiError('Calcite data packs require Modrinth.');
+  }
   if (hits.length > limit) throw new ApiError('Marketplace search returned more results than its page limit.');
   return {
     instanceId: expectString(root, 'instance_id', 'marketplace search'),
-    compatibility: parseCompatibility(root.compatibility),
+    compatibility,
     totalHits: nonnegative(root, 'total_hits', 'marketplace search'),
     offset: expectNumber(root, 'offset', 'marketplace search', { integer: true, minimum: 0, maximum: 10_000 }),
     limit,
@@ -356,7 +362,10 @@ export function parseMarketplaceProjectDetail(value: unknown): MarketplaceProjec
   if (nonnegative(root, 'schema_version', 'marketplace project') !== 1) throw new ApiError('Marketplace project returned an unsupported schema.');
   const compatibility = parseCompatibility(root.compatibility);
   const project = expectRecord(root.project, 'marketplace project details');
-  const projectContentKind = literal(project, 'content_kind', 'marketplace project details', ['plugin', 'mod'] as const);
+  const projectContentKind = literal(project, 'content_kind', 'marketplace project details', ['plugin', 'mod', 'datapack'] as const);
+  if (projectContentKind === 'datapack' && root.provider !== 'modrinth') {
+    throw new ApiError('Calcite data packs require Modrinth.');
+  }
   if (projectContentKind !== compatibility.contentKind) throw new ApiError('Marketplace project returned inconsistent content types.');
   const versions = expectArray(root, 'versions', 'marketplace project', 100).map(parseMarketplaceVersion);
   if (versions.some((version) => !version.gameVersions.includes(compatibility.minecraftVersion) || !version.loaders.some((loader) => compatibility.acceptedLoaders.includes(loader)))) {
@@ -403,7 +412,7 @@ function parseInstalledProject(value: unknown): MarketplaceInstalledProject {
     const point = character.codePointAt(0) ?? 0;
     return point <= 31 || point === 127;
   });
-  if (filename.length > 180 || filename.startsWith('.') || !filename.toLowerCase().endsWith('.jar') || filename.includes('/') || filename.includes('\\') || hasControlCharacter) {
+  if (filename.length > 180 || filename.startsWith('.') || !/\.(?:jar|zip)$/iu.test(filename) || filename.includes('/') || filename.includes('\\') || hasControlCharacter) {
     throw new ApiError('Installed marketplace project returned an unsafe filename.');
   }
   return {

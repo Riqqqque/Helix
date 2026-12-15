@@ -1011,20 +1011,21 @@ pub enum GameKind {
 }
 
 impl GameKind {
-    /// Games created through the shared `GameCreateSpec`/`create_managed_game` flow.
+    /// Games created through the shared game routes.
+    pub const SHARED: [Self; 9] = [
+        Self::Satisfactory,
+        Self::ProjectZomboid,
+        Self::SevenDaysToDie,
+        Self::Rust,
+        Self::SonsOfTheForest,
+        Self::Factorio,
+        Self::DontStarveTogether,
+        Self::VintageStory,
+        Self::Hytale,
+    ];
+
     pub fn uses_shared_spec(self) -> bool {
-        matches!(
-            self,
-            Self::Satisfactory
-                | Self::ProjectZomboid
-                | Self::SevenDaysToDie
-                | Self::Rust
-                | Self::SonsOfTheForest
-                | Self::Factorio
-                | Self::DontStarveTogether
-                | Self::VintageStory
-                | Self::Hytale
-        )
+        Self::SHARED.contains(&self)
     }
 
     /// Serde slug (`seven_days_to_die`, ...) used in URLs, files, and labels.
@@ -1912,6 +1913,7 @@ mod runtime_request_tests {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MinecraftSoftware {
+    Calcite,
     Pumpkin,
     Custom,
     Vanilla,

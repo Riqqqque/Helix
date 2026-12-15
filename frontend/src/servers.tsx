@@ -253,6 +253,7 @@ export const minecraftCreateSoftwareOptions: ReadonlyArray<{
   detail: string;
 }> = [
   { id: "paper", name: "Paper", detail: "Fast, plugin-ready, best default" },
+  { id: "calcite", name: "Calcite", detail: "Calx · Java Edition 26.4 · no JVM" },
   { id: "pumpkin", name: "Pumpkin", detail: "Native Rust · no Java · Java and Bedrock clients" },
   { id: "purpur", name: "Purpur", detail: "Paper with deeper gameplay tuning" },
   {
@@ -1029,7 +1030,7 @@ export function serverActionDescription(
       ? "Helix will stop the server, back it up, stage and verify the new build, then restart and health-check Minecraft. If validation fails, Helix puts the old build back."
       : "Helix will back up and stage the verified build while keeping this server stopped. Its first later startup is not automatically health-validated or rolled back.";
   }
-  if (server.kind === "minecraft" && server.status === "online" && server.software.toLowerCase() !== "pumpkin")
+  if (server.kind === "minecraft" && server.status === "online" && !isNativeMinecraft(server.software))
     return `Players stay connected: Helix pauses world saving, archives ${server.name}, then turns saving back on. If the console does not answer, Helix stops the server briefly instead.`;
   return `Helix will stop ${server.name} briefly, archive a consistent copy, then bring it back online.`;
 }
@@ -1798,6 +1799,12 @@ function CreateServerDialog({
                   }}
                   onCatalogToggle={() => setCatalogOpen((open) => !open)}
                 />
+                {software === "calcite" && (
+                  <p class="field--wide settings-port-note">
+                    The experimental build from calcitemc.com starts a fresh Java Edition 26.4 world.
+                    Use Calcite plugins and compatible data packs. Paper plugins and Java mods won’t load.
+                  </p>
+                )}
                 {software === "pumpkin" && <><p class="field--wide settings-port-note">Pumpkin is an early-development Rust server, not a Java mod loader. Choose a versioned release below. Java uses the game TCP port; Bedrock NetherNet needs a separate TCP/UDP port. No Paper/Fabric/Forge mods or modpacks; native plugins must match Pumpkin’s build. Test existing worlds separately before importing.</p>
                   <label class="field"><span>Bedrock TCP/UDP port</span><input type="number" min={1024} max={65535} placeholder="Automatic from Minecraft port pool" value={pumpkinBedrockPort} onInput={(event) => setPumpkinBedrockPort(event.currentTarget.value)} /><small>Leave blank to reserve a second free port. This stays separate from the Java port.</small></label></>}
                 <MinecraftVersionField
@@ -2189,7 +2196,9 @@ function CreateServerDialog({
                 ? `Only opaque ${modpackCatalogName(modpack?.provider ?? "modrinth")} project and version IDs leave the browser. The broker re-resolves ${modpackCatalogName(modpack?.provider ?? "modrinth")} metadata, pins a supported loader, and refuses client-only files, unsafe archive paths, and unverified downloads.`
                 : mode === "custom"
                   ? "Helix will import a private copy, pin its SHA-256 and Java runtime, isolate it as an unprivileged container, reserve the ports, write the Minecraft configuration, and start it. Your source file is never modified."
-                  : "Helix will resolve a supported build and Java runtime, verify the download, isolate the workload, write the configuration, reserve the ports, and start Minecraft."}
+                  : isNativeMinecraft(software)
+                    ? "Helix will use the pinned server image, reserve the ports, write the configuration, and start Minecraft without a JVM."
+                    : "Helix will resolve a supported build and Java runtime, verify the download, isolate the workload, write the configuration, reserve the ports, and start Minecraft."}
             </span>
           </div>
           <div class="dialog-actions">
@@ -2726,8 +2735,12 @@ const nativeServerTabs: ReadonlyArray<{
   { id: "advanced", label: "Advanced", icon: "advanced" },
 ];
 
+function isNativeMinecraft(software: string): boolean {
+  return /^(?:pumpkin|calcite)$/iu.test(software.trim());
+}
+
 export function supportsMarketplaceSoftware(software: string): boolean {
-  return /^(?:paper|purpur|folia|leaves|fabric|forge|neoforge|quilt|pufferfish|hytale)$/iu.test(software.trim());
+  return /^(?:paper|purpur|folia|leaves|fabric|forge|neoforge|quilt|pufferfish|calcite|hytale)$/iu.test(software.trim());
 }
 
 function ConsolePanel({
@@ -3457,6 +3470,7 @@ export function SettingsPanel({
           />
         </label>
       </div>
+      {detail.software.toLowerCase() === "calcite" && <p class="settings-port-note">Calcite is experimental. Java Edition clients use the game TCP port. Keep a backup before changing world settings or data packs.</p>}
       {detail.software.toLowerCase() === "pumpkin" && <p class="settings-port-note">Pumpkin settings are saved to pumpkin.toml. Idle kick, spawn protection, and allow-flight are unavailable in this API. The game port above is Java TCP; Bedrock uses its separately reserved TCP/UDP port {detail.queryPort}. Advanced options and native plugins are available through Files. Paper/Forge/Fabric add-ons need a separate compatible bridge.</p>}
       <div class="toggle-grid">
         {(
@@ -4523,7 +4537,7 @@ function DeployChangesDialog({
         <input type="checkbox" checked={backup} disabled={busy} onChange={(event) => setBackup(event.currentTarget.checked)} />
         <span>
           <strong>Back up first</strong>
-          <small>{detail.kind === "minecraft" && detail.software.toLowerCase() !== "pumpkin" ? "Players stay online during the backup." : "The server stops for the backup."}</small>
+          <small>{detail.kind === "minecraft" && !isNativeMinecraft(detail.software) ? "Players stay online during the backup." : "The server stops for the backup."}</small>
         </span>
       </label>
       <label class="field">
@@ -5687,7 +5701,7 @@ function NativeServerPage({
             <p>
               {isReadyMarkerGame
                 ? `${joinAddress} · isolated runtime · UDP ${detail.gamePort}${detail.queryPort === null ? "" : ` / ${detail.queryPort}`}`
-                : `${joinAddress} · ${detail.minecraftVersion} · ${detail.software.toLowerCase() === "pumpkin" ? "Native Rust · Java / Bedrock NetherNet" : `Java ${detail.javaVersion}`}`}
+                : `${joinAddress} · ${detail.minecraftVersion} · ${detail.software.toLowerCase() === "pumpkin" ? "Native Rust · Java / Bedrock NetherNet" : detail.software.toLowerCase() === "calcite" ? "Calx · Java Edition" : `Java ${detail.javaVersion}`}`}
             </p>
           </div>
         </div>
@@ -5874,7 +5888,8 @@ function NativeServerPage({
               onClick={() => setTab(item.id)}
             >
               <Icon name={item.icon} size={16} />
-              {(detail.kind === "valheim" || detail.kind === "hytale") && item.id === "marketplace" ? "Mods" : item.label}
+              {item.id === "marketplace" && detail.software.toLowerCase() === "calcite" ? "Add-ons"
+                : (detail.kind === "valheim" || detail.kind === "hytale") && item.id === "marketplace" ? "Mods" : item.label}
             </button>
           ))}
       </nav>
@@ -6108,7 +6123,7 @@ function NativeServerPage({
                       </div>
                       <div>
                         <dt>Runtime</dt>
-                        <dd>{detail.software.toLowerCase() === "pumpkin" ? "Native Rust (no Java)" : `Java ${detail.javaVersion}`}</dd>
+                        <dd>{detail.software.toLowerCase() === "calcite" ? "Calx (no JVM)" : detail.software.toLowerCase() === "pumpkin" ? "Native Rust (no JVM)" : `Java ${detail.javaVersion}`}</dd>
                       </div>
                     </>
                   )}
@@ -6781,7 +6796,7 @@ type ServerFilter = "all" | "helix" | "minecraft" | "vrising" | "valheim" | "ter
 function isMinecraftServer(server: ManagedServer): boolean {
   if (server.kind !== "minecraft" && server.kind !== "imported") return false;
   if (server.kind === "minecraft") return true;
-  return /minecraft|pumpkin|paper|purpur|folia|leaves|fabric|forge|spigot|bukkit|velocity|sponge|quilt|pufferfish|neoforge/iu.test(
+  return /minecraft|calcite|pumpkin|paper|purpur|folia|leaves|fabric|forge|spigot|bukkit|velocity|sponge|quilt|pufferfish|neoforge/iu.test(
     `${server.software} ${server.version}`,
   );
 }

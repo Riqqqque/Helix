@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import render from 'preact-render-to-string';
-import { Dashboard } from './app';
+import { Dashboard, liveStatus } from './app';
 import { DiskMap } from './workspace-pages';
 import type { HostInventory } from './control-api';
 
@@ -20,6 +20,15 @@ const dashboardProps = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('dashboard shell', () => {
+  it('only shows Connected after all live resources respond', () => {
+    const markup = render(<Dashboard {...dashboardProps} />);
+    expect(markup).toContain('>Connecting<');
+    expect(markup).not.toContain('>Connected<');
+    expect(liveStatus(['ready', 'refreshing', 'ready']).label).toBe('Connected');
+    expect(liveStatus(['ready', 'stale', 'ready']).tone).toBe('warning');
+    expect(liveStatus(['error', 'ready', 'loading']).tone).toBe('warning');
+  });
+
   it('puts an explicit space analyzer action on every mounted physical drive', () => {
     const inventory: HostInventory = {
       disks: [{ name: 'sda', path: '/dev/sda', parent: null, deviceType: 'disk', sizeBytes: 1_000_000_000_000, fileSystem: null, label: null, mountPoints: ['/'], model: 'WD Boot', serial: null, transport: 'sata', rotational: false, readOnly: false, hotplug: false }],

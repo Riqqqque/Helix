@@ -86,8 +86,8 @@ are missing from the source, so both servers end up with the same set.
   Fabric and Quilt, Forge, NeoForge, Vanilla). A custom JAR server on either side
   is allowed.
 - Worlds or datapacks onto an older Minecraft version, which would damage them.
-- Pumpkin servers, which use their own plugin format, and servers for other
-  games. Transfers work only between Helix Java Minecraft servers.
+- [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) and [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin) as either source or target.
+  Transfers require two Helix-managed JVM Minecraft servers. Other games are excluded.
 - Copies larger than 64 GiB in total, more than 400,000 files, or any single
   file over 1 GiB.
 - Copies when the disk lacks room for the copy and the target's backup: Helix

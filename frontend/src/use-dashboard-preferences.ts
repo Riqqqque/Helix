@@ -22,6 +22,9 @@ import {
 import {
   defaultHomeTemplates,
   defaultHomeWidgets,
+  MAX_HOME_TEMPLATES,
+  MAX_TOTAL_WIDGETS,
+  normalizeHomeTemplates,
   readActiveHomeId,
   readHomeTemplates,
   saveActiveHomeId,
@@ -35,10 +38,9 @@ import {
   normalizeDashboardPreferences,
   putDashboardPreferences,
   type DashboardPreferences,
-  type DashboardPreferencesRecord,
 } from './preferences-api';
 
-export type PreferenceSyncStatus = 'loading' | 'synced' | 'saving' | 'local';
+export type PreferenceSyncStatus = 'loading' | 'synced' | 'saving' | 'local' | 'conflict';
 type PreferenceKey = keyof DashboardPreferences;
 
 interface DashboardPreferenceState extends DashboardPreferences {
@@ -56,6 +58,7 @@ interface DashboardPreferenceState extends DashboardPreferences {
 
 const SAVE_DEBOUNCE_MS = 700;
 const RETRY_DELAY_MS = 30_000;
+const MAX_PREFERENCE_BYTES = 65_536;
 
 function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
@@ -94,17 +97,65 @@ export function mergePreferenceChanges(
   local: DashboardPreferences,
   dirty: ReadonlySet<PreferenceKey>,
 ): DashboardPreferences {
-  const homeDirty = dirty.has('homeWidgets') || dirty.has('homeTemplates') || dirty.has('activeHomeId');
+  const homeDirty = dirty.has('homeWidgets') || dirty.has('homeTemplates');
+  const homeTemplates = homeDirty ? local.homeTemplates : remote.homeTemplates;
+  const activeId = homeDirty || dirty.has('activeHomeId') ? local.activeHomeId : remote.activeHomeId;
+  const active = homeTemplates.find(({ id }) => id === activeId) ?? homeTemplates[0]!;
   return {
     navigationOrder: dirty.has('navigationOrder') ? local.navigationOrder : remote.navigationOrder,
     metricsRefreshMs: dirty.has('metricsRefreshMs') ? local.metricsRefreshMs : remote.metricsRefreshMs,
-    homeWidgets: homeDirty ? local.homeWidgets : remote.homeWidgets,
-    homeTemplates: homeDirty ? local.homeTemplates : remote.homeTemplates,
-    activeHomeId: homeDirty ? local.activeHomeId : remote.activeHomeId,
+    homeWidgets: active.widgets,
+    homeTemplates,
+    activeHomeId: active.id,
     colors: dirty.has('colors') ? local.colors : remote.colors,
     serversEnabled: dirty.has('serversEnabled') ? local.serversEnabled : remote.serversEnabled,
     hiddenPages: dirty.has('hiddenPages') ? local.hiddenPages : remote.hiddenPages,
   };
+}
+
+// Only overwrite a Home if it still matches the copy that was edited. Older
+// browser drafts have no base, so protect every differing server copy.
+export function rebasePreferenceChanges(
+  remote: DashboardPreferences,
+  local: DashboardPreferences,
+  dirty: ReadonlySet<PreferenceKey>,
+  base: readonly HomeTemplate[] | null,
+): DashboardPreferences | null {
+  const merged = mergePreferenceChanges(remote, local, dirty);
+  if (!dirty.has('homeTemplates') && !dirty.has('homeWidgets')) return merged;
+
+  const templates = [...remote.homeTemplates];
+  for (const original of base ?? []) {
+    const index = templates.findIndex(({ id }) => id === original.id);
+    if (index >= 0 && !local.homeTemplates.some(({ id }) => id === original.id)
+      && sameValue(templates[index], original)) {
+      templates.splice(index, 1);
+    }
+  }
+  let selectedId = local.activeHomeId;
+  const ids = new Set([...remote.homeTemplates, ...local.homeTemplates].map(({ id }) => id));
+  for (const draft of local.homeTemplates) {
+    const original = base?.find(({ id }) => id === draft.id);
+    const index = templates.findIndex(({ id }) => id === draft.id);
+    if (sameValue(draft, original) || sameValue(draft, templates[index])) continue;
+    if (index < 0) {
+      templates.push(draft);
+    } else if (sameValue(templates[index], original)) {
+      templates[index] = draft;
+    } else {
+      let suffix = 1;
+      while (ids.has(`home-recovered-${suffix}`)) suffix += 1;
+      const id = `home-recovered-${suffix}`;
+      ids.add(id);
+      templates.push({ ...draft, id, name: Array.from(`Recovered ${draft.name}`).slice(0, 48).join('').trim() });
+      if (draft.id === selectedId) selectedId = id;
+    }
+  }
+  const active = templates.find(({ id }) => id === selectedId) ?? templates[0];
+  if (!active || templates.length > MAX_HOME_TEMPLATES
+    || templates.reduce((total, home) => total + home.widgets.length, 0) > MAX_TOTAL_WIDGETS) return null;
+  const next = { ...merged, homeTemplates: templates, activeHomeId: active.id, homeWidgets: active.widgets };
+  return new TextEncoder().encode(JSON.stringify(next)).length > MAX_PREFERENCE_BYTES ? null : next;
 }
 
 const UNSYNCED_STORAGE_KEY = 'helix.dashboard.unsynced';
@@ -122,6 +173,7 @@ const dashboardPreferenceKeys: readonly PreferenceKey[] = [
 export interface UnsyncedDashboardPreferences {
   dirty: PreferenceKey[];
   preferences: DashboardPreferences;
+  baseTemplates: HomeTemplate[] | null;
 }
 
 function parseUnsyncedDirty(value: unknown): PreferenceKey[] {
@@ -150,6 +202,8 @@ export function readUnsyncedDashboardPreferences(): UnsyncedDashboardPreferences
     return {
       dirty,
       preferences: normalizeDashboardPreferences(record.preferences as DashboardPreferences),
+      baseTemplates: Array.isArray(record.baseTemplates) && record.baseTemplates.length > 0
+        ? normalizeHomeTemplates(record.baseTemplates) : null,
     };
   } catch {
     return null;
@@ -159,26 +213,29 @@ export function readUnsyncedDashboardPreferences(): UnsyncedDashboardPreferences
 export function writeUnsyncedDashboardPreferences(
   dirty: ReadonlySet<PreferenceKey>,
   preferences: DashboardPreferences,
-): void {
+  baseTemplates: readonly HomeTemplate[] | null = null,
+): string | null {
   try {
     if (dirty.size === 0) {
       globalThis.localStorage?.removeItem(UNSYNCED_STORAGE_KEY);
-      return;
+      return null;
     }
-    globalThis.localStorage?.setItem(
-      UNSYNCED_STORAGE_KEY,
-      JSON.stringify({
-        dirty: dashboardPreferenceKeys.filter((key) => dirty.has(key)),
-        preferences: normalizeDashboardPreferences(preferences),
-      }),
-    );
+    const draft = JSON.stringify({
+      dirty: dashboardPreferenceKeys.filter((key) => dirty.has(key)),
+      preferences: normalizeDashboardPreferences(preferences),
+      baseTemplates: dirty.has('homeTemplates') || dirty.has('homeWidgets') ? baseTemplates : null,
+    });
+    globalThis.localStorage?.setItem(UNSYNCED_STORAGE_KEY, draft);
+    return draft;
   } catch {
     // Browser storage is a convenience; the in-memory copy still applies.
+    return null;
   }
 }
 
-export function clearUnsyncedDashboardPreferences(): void {
+export function clearUnsyncedDashboardPreferences(expected?: string): void {
   try {
+    if (expected !== undefined && globalThis.localStorage?.getItem(UNSYNCED_STORAGE_KEY) !== expected) return;
     globalThis.localStorage?.removeItem(UNSYNCED_STORAGE_KEY);
   } catch {
     // Ignoring storage failures keeps the dashboard usable.
@@ -204,20 +261,22 @@ export function useDashboardPreferences(
   csrfToken: string,
   onSessionExpired: () => void,
 ): DashboardPreferenceState {
-  const startup = useRef(readUnsyncedDashboardPreferences());
-  const localInitial = useRef<DashboardPreferences>(
-    startup.current?.preferences ?? readStoredDashboardPreferences(),
+  const [startup] = useState(readUnsyncedDashboardPreferences);
+  const [preferences, setPreferences] = useState<DashboardPreferences>(
+    () => startup?.preferences ?? readStoredDashboardPreferences(),
   );
-  const [preferences, setPreferences] = useState<DashboardPreferences>(localInitial.current);
   const [syncStatus, setSyncStatus] = useState<PreferenceSyncStatus>('loading');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [syncTick, setSyncTick] = useState(0);
   const stateRef = useRef(preferences);
+  const lastDraftRef = useRef<string | null>(null);
+  const baseTemplatesRef = useRef(startup ? startup.baseTemplates : preferences.homeTemplates);
+  const conflictRef = useRef(false);
   const revisionRef = useRef<number | null>(null);
   const initializedRef = useRef(false);
   const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
-  const dirtyRef = useRef(new Set<PreferenceKey>(startup.current?.dirty ?? []));
+  const dirtyRef = useRef(new Set<PreferenceKey>(startup?.dirty));
   const generationsRef = useRef<Record<PreferenceKey, number>>({
     navigationOrder: 0,
     metricsRefreshMs: 0,
@@ -234,8 +293,13 @@ export function useDashboardPreferences(
     stateRef.current = next;
     setPreferences(next);
     cachePreferences(next);
-    if (dirtyRef.current.size === 0) clearUnsyncedDashboardPreferences();
-    else writeUnsyncedDashboardPreferences(dirtyRef.current, next);
+    if (dirtyRef.current.size === 0) {
+      // A different tab may already have written its own pending edits.
+      if (lastDraftRef.current !== null) clearUnsyncedDashboardPreferences(lastDraftRef.current);
+      lastDraftRef.current = null;
+    } else {
+      lastDraftRef.current = writeUnsyncedDashboardPreferences(dirtyRef.current, next, baseTemplatesRef.current);
+    }
   }, []);
 
   const change = useCallback(<Key extends PreferenceKey>(
@@ -260,6 +324,7 @@ export function useDashboardPreferences(
       homeWidgets: selected.widgets,
     };
     for (const key of ['homeWidgets', 'homeTemplates', 'activeHomeId'] as const) {
+      if (key !== 'activeHomeId' && homeTemplates === stateRef.current.homeTemplates) continue;
       dirtyRef.current.add(key);
       generationsRef.current[key] += 1;
     }
@@ -275,18 +340,25 @@ export function useDashboardPreferences(
       try {
         const record = await getDashboardPreferences(csrfToken, controller.signal);
         if (!mountedRef.current || controller.signal.aborted) return;
-        revisionRef.current = record.revision;
         initializedRef.current = true;
-
-        if (shouldMigrateLocalPreferences(record.revision, stateRef.current)) {
-          for (const key of dashboardPreferenceKeys) dirtyRef.current.add(key);
-          commitLocal(stateRef.current);
-          setSyncStatus('saving');
-          setSyncTick((current) => current + 1);
+        const migrating = shouldMigrateLocalPreferences(record.revision, stateRef.current);
+        const next = migrating ? stateRef.current : rebasePreferenceChanges(
+          record.preferences, stateRef.current, dirtyRef.current, baseTemplatesRef.current,
+        );
+        if (!next) {
+          // Never pass an oversized merge through the normalizer, which would
+          // silently truncate it. Keep the draft and retry when the user edits.
+          revisionRef.current = null;
+          conflictRef.current = true;
+          setSyncStatus('conflict');
           return;
         }
-
-        const next = mergePreferenceChanges(record.preferences, stateRef.current, dirtyRef.current);
+        revisionRef.current = record.revision;
+        baseTemplatesRef.current = record.preferences.homeTemplates;
+        conflictRef.current = false;
+        if (migrating) {
+          for (const key of dashboardPreferenceKeys) dirtyRef.current.add(key);
+        }
         commitLocal(next);
         setSyncStatus(dirtyRef.current.size === 0 ? 'synced' : 'saving');
         if (dirtyRef.current.size > 0) setSyncTick((current) => current + 1);
@@ -323,21 +395,10 @@ export function useDashboardPreferences(
     const generations = { ...generationsRef.current };
     const desired = stateRef.current;
     try {
-      let accepted: DashboardPreferencesRecord;
-      try {
-        accepted = await putDashboardPreferences(revisionRef.current, desired, csrfToken);
-      } catch (error) {
-        if (!(error instanceof ApiError) || error.status !== 409) throw error;
-        const current = await getDashboardPreferences(csrfToken);
-        revisionRef.current = current.revision;
-        accepted = await putDashboardPreferences(
-          current.revision,
-          mergePreferenceChanges(current.preferences, desired, dirty),
-          csrfToken,
-        );
-      }
+      const accepted = await putDashboardPreferences(revisionRef.current, desired, csrfToken);
       if (!mountedRef.current) return;
       revisionRef.current = accepted.revision;
+      baseTemplatesRef.current = accepted.preferences.homeTemplates;
       for (const key of dirty) {
         if (generationsRef.current[key] === generations[key]) dirtyRef.current.delete(key);
       }
@@ -349,6 +410,11 @@ export function useDashboardPreferences(
       if (!mountedRef.current) return;
       if (error instanceof ApiError && error.status === 401) {
         onSessionExpired();
+      } else if (error instanceof ApiError && error.status === 409) {
+        // Reload and rebase the latest draft, including edits during the PUT.
+        // A failed reload must never authorize writing to a newer revision.
+        revisionRef.current = null;
+        setLoadAttempt((current) => current + 1);
       } else {
         setSyncStatus('local');
         retryTimerRef.current = window.setTimeout(
@@ -362,9 +428,10 @@ export function useDashboardPreferences(
   }, [commitLocal, csrfToken, onSessionExpired]);
 
   useEffect(() => {
-    if (!initializedRef.current || revisionRef.current === null || dirtyRef.current.size === 0) return;
+    if (!initializedRef.current || dirtyRef.current.size === 0) return;
     const timer = window.setTimeout(() => {
-      void flushPendingPreferences();
+      if (conflictRef.current) setLoadAttempt((current) => current + 1);
+      else void flushPendingPreferences();
     }, SAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [flushPendingPreferences, syncTick]);

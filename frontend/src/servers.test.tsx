@@ -201,12 +201,12 @@ describe('Servers route', () => {
 
   it('offers every currently installable native Minecraft software', () => {
     expect(minecraftCreateSoftwareOptions.map((option) => option.id)).toEqual([
-      'paper', 'pumpkin', 'purpur', 'folia', 'leaves', 'fabric', 'neoforge', 'forge', 'quilt', 'pufferfish', 'vanilla',
+      'paper', 'calcite', 'pumpkin', 'purpur', 'folia', 'leaves', 'fabric', 'neoforge', 'forge', 'quilt', 'pufferfish', 'vanilla',
     ]);
   });
 
   it('only exposes the marketplace for supported Helix-native software', () => {
-    expect(['Paper', 'Purpur', 'Folia', 'Leaves', 'Fabric', 'Forge', 'NeoForge', 'Quilt', 'Pufferfish'].every(supportsMarketplaceSoftware)).toBe(true);
+    expect(['Paper', 'Purpur', 'Folia', 'Leaves', 'Fabric', 'Forge', 'NeoForge', 'Quilt', 'Pufferfish', 'Calcite'].every(supportsMarketplaceSoftware)).toBe(true);
     expect(['Vanilla', 'AMP'].some(supportsMarketplaceSoftware)).toBe(false);
   });
 

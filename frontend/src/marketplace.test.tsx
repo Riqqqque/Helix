@@ -18,6 +18,26 @@ function version(id: string, versionType: MarketplaceVersion['versionType'], has
 }
 
 describe('Marketplace panel', () => {
+  it('shows only Modrinth data packs and stopped-world instructions for Calcite', () => {
+    const markup = render(<MarketplacePanel
+      server={{ id: 'native_survival', name: 'Survival', software: 'Calcite', minecraftVersion: '26.4', status: 'online' }}
+      csrfToken="csrf"
+      canManageServers
+      onSessionExpired={() => undefined}
+      onInstalled={async () => undefined}
+    />);
+    expect(markup).toContain('Search data packs by name');
+    expect(markup).toContain('Modrinth ZIP');
+    expect(markup).toContain('stop Calcite');
+    expect(markup).toContain('world/datapacks/');
+    expect(markup).toContain('https://calcitemc.com/plugins');
+    expect(markup).toContain('https://calcitemc.com/docs/configuration#plugins');
+    expect(markup).toContain('explicit trust');
+    expect(markup).toContain('separate Wasmtime runtime');
+    expect(markup).not.toContain('CurseForge');
+    expect(markup).not.toContain('JAR');
+  });
+
   it('identifies the catalog from a parsed hostname', () => {
     expect(marketplaceProviderName('https://www.curseforge.com/minecraft/mc-mods/example')).toBe('CurseForge');
     expect(marketplaceProviderName('https://curseforge.com.evil.test/minecraft/mods/example')).toBe('Modrinth');

@@ -1,26 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-labelledby="title desc">
-  <title id="title">Helix</title>
-  <desc id="desc">Two crossing green strands on a dark rounded square.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160" role="img" aria-label="Helix">
   <defs>
-    <radialGradient id="backdrop" cx="76%" cy="8%" r="100%">
-      <stop offset="0" stop-color="#17283a"/>
-      <stop offset="0.58" stop-color="#0d1522"/>
-      <stop offset="1" stop-color="#090d16"/>
-    </radialGradient>
-    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
-      <feGaussianBlur stdDeviation="5" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
+    <linearGradient id="tile" x2="0.42" y2="1">
+      <stop stop-color="#1b2548"/><stop offset="1" stop-color="#090e21"/>
+    </linearGradient>
+    <linearGradient id="lid" x2="0.8" y2="1">
+      <stop stop-color="#bcf7ff"/><stop offset="1" stop-color="#5eb5ff"/>
+    </linearGradient>
+    <linearGradient id="ice">
+      <stop stop-color="#389aff"/><stop offset=".49" stop-color="#3263da"/><stop offset=".6" stop-color="#427bf2"/><stop offset="1" stop-color="#59cdff"/>
+    </linearGradient>
+    <linearGradient id="blue">
+      <stop stop-color="#5877fe"/><stop offset=".49" stop-color="#4742d6"/><stop offset=".6" stop-color="#5856fa"/><stop offset="1" stop-color="#819dff"/>
+    </linearGradient>
+    <linearGradient id="violet">
+      <stop stop-color="#8a56fa"/><stop offset=".49" stop-color="#632ace"/><stop offset=".6" stop-color="#813bf4"/><stop offset="1" stop-color="#b988ff"/>
+    </linearGradient>
+    <path id="tray" d="M24 45 Q24 39 30 37 L73 21 Q80 18 87 21 L130 37 Q136 39 136 45 V54 Q136 60 130 62 L87 78 Q80 81 73 78 L30 62 Q24 60 24 54 Z"/>
+    <path id="lip" d="M25 41 Q26 38 30 37 L34 35.5 L73 50 Q80 53 87 50 L126 35.5 L130 37 Q134 38 135 41 L87 59 Q80 62 73 59 Z"/>
+    <circle id="led" cx="121" cy="53" r="4.4" fill="#0b1128"/>
   </defs>
-  <rect width="160" height="160" rx="38" fill="url(#backdrop)"/>
-  <rect x="1" y="1" width="158" height="158" rx="37" fill="none" stroke="#bed0e2" stroke-opacity="0.13" stroke-width="2"/>
-  <g transform="rotate(-8 80 80)">
-    <rect x="65" y="30" width="30" height="100" rx="15" transform="rotate(43 80 80)" fill="#71e6a3" filter="url(#glow)"/>
-    <rect x="65" y="30" width="30" height="100" rx="15" transform="rotate(-43 80 80)" fill="#101724" stroke="#71e6a3" stroke-width="3"/>
-    <circle cx="51" cy="51" r="5" fill="#a0f0c1"/>
-    <circle cx="109" cy="109" r="5" fill="#a0f0c1"/>
+  <rect width="160" height="160" rx="33" fill="url(#tile)"/>
+  <rect x=".8" y=".8" width="158.4" height="158.4" rx="32.2" fill="none" stroke="#99b8ff" stroke-opacity=".19" stroke-width="1.6"/>
+  <g transform="translate(0 -.5)">
+  <g transform="translate(0 62)">
+    <use href="#tray" fill="url(#violet)"/>
+    <use href="#lip" fill="#c3a2ff"/>
+    <use href="#led"/>
+  </g>
+  <g transform="translate(0 31)">
+    <use href="#tray" fill="url(#blue)" stroke="#101733" stroke-width="7" paint-order="stroke"/>
+    <use href="#lip" fill="#a2baff"/>
+    <use href="#led"/>
+  </g>
+  <use href="#tray" fill="url(#ice)" stroke="#141e3a" stroke-width="7" paint-order="stroke"/>
+  <path fill="url(#lid)" d="M30 37 L73 21 Q80 18 87 21 L130 37 Q140 41 130 44 L87 60 Q80 63 73 60 L30 44 Q20 41 30 37 Z"/>
+  <use href="#led"/>
   </g>
 </svg>

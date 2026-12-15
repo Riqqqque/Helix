@@ -68,6 +68,8 @@ describe('server ports card', () => {
     expect(portProfile('minecraft', 'Paper').configNote).toBe('plugins/');
     expect(portProfile('minecraft', 'Fabric').configNote).toBe('config/');
     expect(labels('minecraft', 'Vanilla')).toEqual([]);
+    expect(labels('minecraft', 'Calcite')).toEqual([]);
+    expect(portProfile('minecraft', 'Calcite').gameProtocol).toBe('TCP (Java)');
     expect(labels('minecraft', 'Pumpkin')).toEqual([]);
     expect(portProfile('minecraft', 'Pumpkin').queryLabel).toContain('Bedrock');
     expect(labels('hytale', 'Hytale')).toEqual([]);

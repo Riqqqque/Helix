@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultHomeTemplates, defaultHomeWidgets } from './home-layout';
+import { defaultHomeTemplates, defaultHomeWidgets, type HomeTemplate } from './home-layout';
 import type { DashboardPreferences } from './preferences-api';
 import {
   clearUnsyncedDashboardPreferences,
   mergePreferenceChanges,
+  rebasePreferenceChanges,
   readUnsyncedDashboardPreferences,
   shouldMigrateLocalPreferences,
   writeUnsyncedDashboardPreferences,
@@ -21,6 +22,27 @@ const defaults: DashboardPreferences = {
 };
 
 afterEach(() => vi.unstubAllGlobals());
+
+function home(id: string, content: string): HomeTemplate {
+  return {
+    ...defaults.homeTemplates[0]!,
+    id,
+    widgets: [{ ...defaultHomeWidgets.find((widget) => widget.kind === 'note')!, content }],
+  };
+}
+
+function homes(...templates: HomeTemplate[]): DashboardPreferences {
+  return { ...defaults, homeTemplates: templates, activeHomeId: templates[0]!.id, homeWidgets: templates[0]!.widgets };
+}
+
+function mockStorage() {
+  const values = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  });
+}
 
 describe('dashboard preference reconciliation', () => {
   it('never migrates browser defaults over an established server revision', () => {
@@ -57,17 +79,66 @@ describe('dashboard preference reconciliation', () => {
     });
   });
 
-  it('keeps unsynced page order across a reload before Helix finishes saving', () => {
-    const values = new Map<string, string>();
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        values.set(key, value);
-      },
-      removeItem: (key: string) => {
-        values.delete(key);
-      },
+  it('switches Homes without replaying stale widgets over a newer server note', () => {
+    const remote = homes(home('one', 'first'), home('two', 'newer note'));
+    const local = homes(home('two', 'stale'), home('one', 'first'));
+    const next = rebasePreferenceChanges(remote, local, new Set(['activeHomeId']), null);
+    expect(next?.homeTemplates).toEqual(remote.homeTemplates);
+    expect(next?.activeHomeId).toBe('two');
+    expect(next?.homeWidgets).toEqual(remote.homeTemplates[1]!.widgets);
+  });
+
+  it('replays an offline edit without replacing unrelated changes or resurrecting deleted Homes', () => {
+    mockStorage();
+    const base = [home('one', 'original'), home('two', 'old'), home('three', 'old')];
+    const local = homes(home('one', 'draft'), base[1]!, base[2]!);
+    const remote = homes(base[0]!, home('two', 'remote'), home('four', 'new'));
+    writeUnsyncedDashboardPreferences(new Set(['homeTemplates']), local, base);
+    const draft = readUnsyncedDashboardPreferences()!;
+    const next = rebasePreferenceChanges(remote, draft.preferences, new Set(draft.dirty), draft.baseTemplates);
+    expect(next).toEqual(homes(home('one', 'draft'), home('two', 'remote'), home('four', 'new')));
+  });
+
+  it('keeps a newer server edit when the old copy was deleted locally', () => {
+    const base = [home('one', 'original'), home('two', 'old'), home('three', 'old')];
+    const remote = homes(base[0]!, home('two', 'new'), base[2]!);
+    const next = rebasePreferenceChanges(remote, homes(base[0]!), new Set(['homeTemplates']), base);
+    expect(next).toEqual(homes(base[0]!, home('two', 'new')));
+  });
+
+  it('keeps both versions of divergent notes, including drafts saved before base tracking', () => {
+    const remote = homes(home('one', 'server edit'), home('home-recovered-1', 'existing'));
+    const local = homes(home('one', 'browser edit'));
+    for (const base of [null, [home('one', 'original')]]) {
+      const next = rebasePreferenceChanges(remote, local, new Set(['homeTemplates']), base)!;
+      expect(next.homeTemplates.slice(0, 2)).toEqual(remote.homeTemplates);
+      expect(next.homeTemplates[2]).toEqual({ ...local.homeTemplates[0], id: 'home-recovered-2', name: 'Recovered Main' });
+      expect(next.activeHomeId).toBe('home-recovered-2');
+      expect(next.homeWidgets).toEqual(local.homeWidgets);
+    }
+  });
+
+  it('pauses before a recovery copy would exceed template, widget or byte limits', () => {
+    const full = Array.from({ length: 8 }, (_, i) => home(String(i), 'server'));
+    expect(rebasePreferenceChanges(homes(...full), homes(home('0', 'draft')), new Set(['homeTemplates']), null)).toBeNull();
+    const many = (id: string) => ({
+      ...home(id, ''), widgets: Array.from({ length: 32 }, (_, i) => ({ ...defaultHomeWidgets[0]!, id: String(i) })),
     });
+    expect(rebasePreferenceChanges(homes(many('one'), many('two')), homes(home('one', 'draft')), new Set(['homeTemplates']), null)).toBeNull();
+    const large = homes(...Array.from({ length: 4 }, (_, i) => home(String(i), '界'.repeat(4_000))));
+    expect(rebasePreferenceChanges(large, homes(home('0', '字'.repeat(4_000))), new Set(['homeTemplates']), null)).toBeNull();
+  });
+
+  it('does not clear another tab’s newer draft when an earlier save succeeds', () => {
+    mockStorage();
+    const first = writeUnsyncedDashboardPreferences(new Set(['homeTemplates']), homes(home('one', 'first')))!;
+    writeUnsyncedDashboardPreferences(new Set(['homeTemplates']), homes(home('one', 'second')));
+    clearUnsyncedDashboardPreferences(first);
+    expect(readUnsyncedDashboardPreferences()?.preferences.homeWidgets[0]?.content).toBe('second');
+  });
+
+  it('keeps unsynced page order across a reload before Helix finishes saving', () => {
+    mockStorage();
     const local: DashboardPreferences = {
       ...defaults,
       navigationOrder: ['servers', 'overview', 'home', 'storage', 'network', 'host', 'security', 'terminal', 'hooks', 'strands', 'globe'],

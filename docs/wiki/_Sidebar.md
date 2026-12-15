@@ -2,32 +2,36 @@
   <img src="https://raw.githubusercontent.com/Riqqqque/Helix/main/docs/assets/helix-mark.png" width="52" height="52" alt="Helix">
 </p>
 
-**[Helix](https://github.com/Riqqqque/Helix/wiki)** · 1.13.0
+**[Helix](https://github.com/Riqqqque/Helix/wiki)** · 1.14.0 source
 
-**Get started**
+**First steps**
 
 - [Getting Started](https://github.com/Riqqqque/Helix/wiki/Getting-Started)
 - [Installation and Configuration](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration)
 - [Troubleshooting and FAQ](https://github.com/Riqqqque/Helix/wiki/Troubleshooting-and-FAQ)
 
-**Using Helix**
+**Dashboard and host**
 
 - [Dashboard and Home](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home)
 - [Storage and Files](https://github.com/Riqqqque/Helix/wiki/Storage-and-Files)
 - [Network, Host, and Updates](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates)
 - [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal)
 
-**Game servers**
+**Manage servers**
 
 - [Servers and Marketplace](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace)
 - [Backups](https://github.com/Riqqqque/Helix/wiki/Backups)
 - [Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes)
+- [Copy a server into Helix](https://github.com/Riqqqque/Helix/wiki/Server-Migration)
+- [Copy between servers](https://github.com/Riqqqque/Helix/wiki/Copying-Between-Servers)
+- [Plan capacity](https://github.com/Riqqqque/Helix/wiki/Game-Hosting-and-Capacity)
+
+**Game guides**
+
+- [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite)
 - [Hytale](https://github.com/Riqqqque/Helix/wiki/Hytale)
 - [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin)
 - [Valheim](https://github.com/Riqqqque/Helix/wiki/Valheim)
-- [Copy a server into Helix](https://github.com/Riqqqque/Helix/wiki/Server-Migration)
-- [Copying Between Servers](https://github.com/Riqqqque/Helix/wiki/Copying-Between-Servers)
-- [Game Hosting and Capacity](https://github.com/Riqqqque/Helix/wiki/Game-Hosting-and-Capacity)
 
 **API and automation**
 
@@ -37,7 +41,7 @@
 - [Server API Tokens](https://github.com/Riqqqque/Helix/wiki/Server-API-Tokens)
 - [Building Strands](https://github.com/Riqqqque/Helix/wiki/Building-Strands)
 
-**Operations and internals**
+**Security and development**
 
 - [Security and Recovery](https://github.com/Riqqqque/Helix/wiki/Security-and-Recovery)
 - [How Helix Works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works)

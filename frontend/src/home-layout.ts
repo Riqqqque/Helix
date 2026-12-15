@@ -57,12 +57,13 @@ const ACTIVE_HOME_STORAGE_KEY = 'helix.home.active-template';
 const kinds = new Set<HomeWidgetKind>(['clock', 'host', 'servers', 'storage', 'weather', 'note', 'shortcut', 'graphs', 'docker', 'strand', 'globe']);
 const sizes = new Set<HomeWidgetSize>(['compact', 'wide', 'full']);
 const heights = new Set<HomeWidgetHeight>(['short', 'medium', 'tall']);
-const MAX_HOME_TEMPLATES = 8;
+export const MAX_HOME_TEMPLATES = 8;
 export const MAX_WIDGETS_PER_HOME = 32;
-const MAX_TOTAL_WIDGETS = 64;
+export const MAX_TOTAL_WIDGETS = 64;
 export const HOMARR_HOME_ID = 'home-homarr';
 const MAX_NOTE_PAGES = 8;
-const MAX_NOTE_TEXT_CHARACTERS = 7_000;
+export const MAX_NOTE_TEXT_CHARACTERS = 7_000;
+const MAX_WIDGET_CONTENT = 8_000;
 const defaultAccent = '#d7f64d';
 
 export const defaultHomeWidgets: ReadonlyArray<HomeWidget> = [
@@ -136,7 +137,19 @@ export function serializeGlobeWidgetConfiguration(configuration: GlobeWidgetConf
 }
 
 function cleanText(value: unknown, maximum: number): string {
-  return typeof value === 'string' ? value.slice(0, maximum) : '';
+  if (typeof value !== 'string') return '';
+  if (value.length <= maximum) return value;
+  // Match the API's Rust chars().count() without splitting a surrogate pair.
+  return Array.from(value.slice(0, maximum * 2)).slice(0, maximum).join('');
+}
+
+export function widgetContentFits(value: string): boolean {
+  return value.length <= MAX_WIDGET_CONTENT ||
+    (value.length <= MAX_WIDGET_CONTENT * 2 && Array.from(value).length <= MAX_WIDGET_CONTENT);
+}
+
+export function remainingWidgetSlots(templates: readonly HomeTemplate[]): number {
+  return MAX_TOTAL_WIDGETS - templates.reduce((total, template) => total + template.widgets.length, 0);
 }
 
 export function normalizeAccent(value: unknown): string {
@@ -188,7 +201,10 @@ export function collectHomeWidgets(value: unknown): HomeWidget[] {
         ? record.height as HomeWidgetHeight
         : 'medium',
       title: cleanText(record.title, 80).trim() || kind,
-      content: cleanText(record.content, 8_000),
+      // A note is a JSON document. Never turn it into a partial document.
+      content: kind === 'note' && typeof record.content === 'string'
+        ? record.content
+        : cleanText(record.content, MAX_WIDGET_CONTENT),
       url: kind === 'shortcut'
         ? cleanText(record.url, 2_048)
         : kind === 'strand' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(cleanText(record.url, 36))
@@ -232,8 +248,8 @@ export function normalizeHomeTemplates(
     if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
     const record = item as Record<string, unknown>;
     const id = cleanText(record.id, 96);
-    const name = cleanText(record.name, 48).trim();
-    if (!/^[a-zA-Z0-9_-]+$/u.test(id) || ids.has(id) || name.length === 0) continue;
+    const name = cleanText(record.name, 48).trim() || `Home ${templates.length + 1}`;
+    if (!/^[a-zA-Z0-9_-]+$/u.test(id) || ids.has(id)) continue;
     const widgets = Array.isArray(record.widgets) && record.widgets.length === 0
       ? []
       : normalizeHomeWidgets(record.widgets);
@@ -248,7 +264,6 @@ export function normalizeHomeTemplates(
       widgets: boundedWidgets,
     });
     totalWidgets += boundedWidgets.length;
-    if (totalWidgets >= MAX_TOTAL_WIDGETS) break;
   }
 
   return templates.length === 0 ? [cloneDefaultTemplate(fallbackWidgets)] : templates;
@@ -262,7 +277,6 @@ export function normalizeActiveHomeId(value: unknown, templates: readonly HomeTe
 }
 
 export function parseNoteWidgetConfiguration(value: unknown): NoteWidgetConfiguration {
-  const legacy = cleanText(value, 8_000);
   try {
     const parsed = typeof value === 'string' ? JSON.parse(value) as unknown : value;
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error();
@@ -270,18 +284,15 @@ export function parseNoteWidgetConfiguration(value: unknown): NoteWidgetConfigur
     if (record.version !== 1 || !Array.isArray(record.pages)) throw new Error();
     const ids = new Set<string>();
     const pages: NotePage[] = [];
-    let remainingCharacters = MAX_NOTE_TEXT_CHARACTERS;
     for (const item of record.pages.slice(0, MAX_NOTE_PAGES)) {
       if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
       const page = item as Record<string, unknown>;
       const id = cleanText(page.id, 96);
-      const title = cleanText(page.title, 48).trim();
-      if (!/^[a-zA-Z0-9_-]+$/u.test(id) || ids.has(id) || title.length === 0) continue;
-      const content = cleanText(page.content, remainingCharacters);
-      remainingCharacters -= Array.from(content).length;
+      const title = cleanText(page.title, 48).trim() || `Page ${pages.length + 1}`;
+      if (!/^[a-zA-Z0-9_-]+$/u.test(id) || ids.has(id)) continue;
+      const content = cleanText(page.content, MAX_WIDGET_CONTENT);
       ids.add(id);
       pages.push({ id, title, content });
-      if (remainingCharacters <= 0) break;
     }
     if (pages.length === 0) throw new Error();
     const activePageId = pages.some((page) => page.id === record.activePageId)
@@ -298,13 +309,14 @@ export function parseNoteWidgetConfiguration(value: unknown): NoteWidgetConfigur
       version: 1,
       activePageId: 'page-1',
       editableOutsideLayout: false,
-      pages: [{ id: 'page-1', title: 'Page 1', content: legacy.slice(0, MAX_NOTE_TEXT_CHARACTERS) }],
+      pages: [{ id: 'page-1', title: 'Page 1', content: cleanText(value, MAX_WIDGET_CONTENT) }],
     };
   }
 }
 
-export function serializeNoteWidgetConfiguration(configuration: NoteWidgetConfiguration): string {
-  return JSON.stringify(parseNoteWidgetConfiguration(configuration));
+export function serializeNoteWidgetConfiguration(configuration: NoteWidgetConfiguration): string | null {
+  const content = JSON.stringify(configuration);
+  return widgetContentFits(content) ? content : null;
 }
 
 export function readHomeWidgets(): HomeWidget[] {
@@ -438,6 +450,9 @@ export function importHomeTemplate(value: string): HomeTemplate {
   const templates = normalizeHomeTemplates([record.template], []);
   const template = templates[0];
   if (template === undefined || template.widgets.length !== rawTemplate.widgets.length) throw new Error('Template file is invalid.');
+  if (template.widgets.some((widget) => !widgetContentFits(widget.content))) {
+    throw new Error('A note is too large to import. Keep the original file.');
+  }
   return {
     ...template,
     id: `home-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,

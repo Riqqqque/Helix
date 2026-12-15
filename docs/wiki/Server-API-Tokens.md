@@ -51,7 +51,7 @@ Permissions apply to every server on the token. You cannot give one server
 | `view` | View | Read status, details and capabilities; search the marketplace and read project details |
 | `logs` | Logs | Read recent console output, paged log history, and player analytics |
 | `files.read` | Read files | List, stat, read and download server files; list staged changes |
-| `files.write` | Write files | Create, write, make folders, move, trash, upload (every upload step), discard staged changes; install marketplace plugins and mods |
+| `files.write` | Write files | Create, write, make folders, move, trash, upload (every upload step), discard staged changes, and install marketplace plugins, mods and data packs |
 | `start` | Start | Start the server |
 | `stop` | Stop | Stop the server cleanly |
 | `restart` | Restart | Restart the server, and run `deploy_pending_changes` |

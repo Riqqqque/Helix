@@ -1,7 +1,7 @@
 use crate::{DisplayName, LoginName};
 use argon2::{
-    Algorithm, Argon2, Params, Version,
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
+    password_hash::phc,
 };
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
@@ -310,11 +310,9 @@ pub fn rehash_verified_password(
 fn hash_normalized_password(password: &[u8]) -> Result<PasswordPhc, PasswordHashError> {
     let mut salt_bytes = Zeroizing::new([0_u8; ARGON2_SALT_BYTES]);
     getrandom::fill(salt_bytes.as_mut()).map_err(|_| PasswordHashError::RandomSource)?;
-    let salt = SaltString::encode_b64(salt_bytes.as_ref())
-        .map_err(|_| PasswordHashError::HashingFailed)?;
     let argon2 = policy_argon2()?;
     let phc = argon2
-        .hash_password(password, &salt)
+        .hash_password_with_salt(password, salt_bytes.as_ref())
         .map_err(|_| PasswordHashError::HashingFailed)?;
 
     Ok(PasswordPhc(Zeroizing::new(phc.to_string())))
@@ -350,7 +348,7 @@ pub fn verify_password(
     let stored = parse_stored_hash(stored_phc)?;
     match Argon2::default().verify_password(password.as_bytes(), &stored.parsed) {
         Ok(()) => Ok(true),
-        Err(argon2::password_hash::Error::Password) => Ok(false),
+        Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
         Err(_) => Err(PasswordHashError::VerificationFailed),
     }
 }
@@ -366,17 +364,22 @@ fn policy_argon2() -> Result<Argon2<'static>, PasswordHashError> {
     Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
 }
 
-struct ValidatedStoredHash<'a> {
-    parsed: PasswordHash<'a>,
+struct ValidatedStoredHash {
+    parsed: PasswordHash,
     parameters: PasswordHashParameters,
 }
 
-fn parse_stored_hash(stored_phc: &str) -> Result<ValidatedStoredHash<'_>, StoredPasswordHashError> {
+fn parse_stored_hash(stored_phc: &str) -> Result<ValidatedStoredHash, StoredPasswordHashError> {
     if stored_phc.len() > MAX_STORED_PHC_BYTES {
         return Err(StoredPasswordHashError::TooLong);
     }
 
-    let parsed = PasswordHash::new(stored_phc).map_err(|_| StoredPasswordHashError::Malformed)?;
+    let parsed = PasswordHash::new(stored_phc).map_err(|error| match error {
+        phc::Error::SaltTooShort | phc::Error::SaltTooLong => {
+            StoredPasswordHashError::WrongSaltLength
+        }
+        _ => StoredPasswordHashError::Malformed,
+    })?;
     if parsed.algorithm.as_str() != "argon2id" {
         return Err(StoredPasswordHashError::WrongAlgorithm);
     }
@@ -406,11 +409,7 @@ fn parse_stored_hash(stored_phc: &str) -> Result<ValidatedStoredHash<'_>, Stored
     }
 
     let salt = parsed.salt.ok_or(StoredPasswordHashError::MissingSalt)?;
-    let mut decoded_salt = [0_u8; 64];
-    let decoded_salt = salt
-        .decode_b64(&mut decoded_salt)
-        .map_err(|_| StoredPasswordHashError::Malformed)?;
-    if !(MIN_VERIFY_SALT_BYTES..=MAX_VERIFY_SALT_BYTES).contains(&decoded_salt.len()) {
+    if !(MIN_VERIFY_SALT_BYTES..=MAX_VERIFY_SALT_BYTES).contains(&salt.len()) {
         return Err(StoredPasswordHashError::WrongSaltLength);
     }
 
@@ -644,11 +643,10 @@ mod tests {
 
         let login_input = normalize_password_for_verification(BLOCKLISTED.to_owned())
             .expect("bounded login input");
-        let salt = SaltString::encode_b64(&[7_u8; ARGON2_SALT_BYTES]).expect("test salt");
         let existing_phc = Zeroizing::new(
             policy_argon2()
                 .expect("policy Argon2")
-                .hash_password(login_input.as_bytes(), &salt)
+                .hash_password_with_salt(login_input.as_bytes(), &[7_u8; ARGON2_SALT_BYTES])
                 .expect("existing hash")
                 .to_string(),
         );
@@ -668,6 +666,19 @@ mod tests {
             !password_needs_rehash(upgraded.as_str(), PASSWORD_POLICY_VERSION)
                 .expect("current rehash policy")
         );
+    }
+
+    #[test]
+    fn existing_argon2id_phc_remains_valid_without_a_rehash() {
+        // Independent test vector with the original policy and a 16-byte salt.
+        const PHC: &str = concat!(
+            "$argon2id$v=19$m=19456,t=2,p=1$BwcHBwcHBwcHBwcHBwcHBw$",
+            "xIrkSGiVfyZyu0R04klGCiyzgMqeloCY7pGflg8I28s"
+        );
+        let input = normalize_password_for_verification("synthetic legacy test".to_owned())
+            .expect("bounded input");
+        assert!(verify_password(&input, PHC).expect("verify existing PHC"));
+        assert!(!password_needs_rehash(PHC, PASSWORD_POLICY_VERSION).expect("check policy"));
     }
 
     #[test]

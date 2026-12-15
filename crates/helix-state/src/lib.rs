@@ -1816,7 +1816,7 @@ fn online_backup_with_temporary(
         create_private_file(temporary)?;
         #[cfg(test)]
         ONLINE_BACKUP_INVOCATIONS.with(|count| count.set(count.get().saturating_add(1)));
-        source.backup(MAIN_DB, temporary, None)?;
+        source.backup(MAIN_DB, temporary, None::<fn(rusqlite::backup::Progress)>)?;
         validate_regular_file(temporary)?;
         let backup = Connection::open(temporary)?;
         check_integrity(&backup, database, true)?;
@@ -2837,7 +2837,7 @@ mod tests {
         let source = Connection::open(source_path).expect("open v2 source");
         create_private_file(&partial).expect("legacy partial file");
         source
-            .backup(MAIN_DB, &partial, None)
+            .backup(MAIN_DB, &partial, None::<fn(rusqlite::backup::Progress)>)
             .expect("create stranded backup partial");
         drop(source);
         write_private_test_file(&invalid_partial, b"incomplete SQLite backup");

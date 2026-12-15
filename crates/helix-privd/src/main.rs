@@ -2479,6 +2479,9 @@ impl BrokerContext {
     }
 
     fn start_migrate_job(self: &Arc<Self>, spec: ServerMigrateSpec) -> Result<Value, String> {
+        if spec.software == Some(MinecraftSoftware::Calcite) {
+            return Err("Calcite nightly is available only for a new Minecraft server.".to_owned());
+        }
         if !spec.copy_acknowledged {
             return Err(
                 "confirm that Helix will copy into a new native server and leave the source manager alone"

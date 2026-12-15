@@ -4,7 +4,11 @@ Helix never takes over an AMP or Pterodactyl instance. **Copy an existing
 server** creates a new native Helix server, copies the world, plugins, mods, or
 saves into it, and starts it. The old files stay where they are.
 
-For Minecraft the copy is meant to feel like nothing moved:
+> [!NOTE]
+> [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) and [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin) are excluded from automatic
+> world conversion. Create a separate server for either native runtime.
+
+For supported Minecraft software, Helix checks the source before creating a copy.
 
 - **Same version.** Helix reads the version the world last ran from the server's
   own files — its log, Paper's version history, or its version folders — instead
@@ -166,8 +170,8 @@ Content-Type: application/json
 
 ## After the copy
 
-Take a first backup of the new server once it runs. A running Java Minecraft
-server is backed up without a restart; see
+Take a first backup of the new server once it runs. A running JVM Minecraft
+server can back up live if its console responds. See
 [Backups](https://github.com/Riqqqque/Helix/wiki/Backups).
 
 If you kept the port, players join exactly as before. If Helix picked a new

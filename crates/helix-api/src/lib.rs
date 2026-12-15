@@ -3560,12 +3560,10 @@ async fn create_palworld(
 }
 
 fn managed_game_kind(game: &str) -> Result<GameKind, ApiError> {
-    let kind = serde_json::from_value::<GameKind>(serde_json::Value::String(game.to_owned()))
-        .map_err(|_| ApiError::NotFound)?;
-    if !kind.uses_shared_spec() {
-        return Err(ApiError::NotFound);
-    }
-    Ok(kind)
+    GameKind::SHARED
+        .into_iter()
+        .find(|kind| kind.slug() == game)
+        .ok_or(ApiError::NotFound)
 }
 
 async fn create_managed_game(
@@ -4392,6 +4390,17 @@ fn private_test_directory(description: &str) -> tempfile::TempDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_routes_only_accept_exact_shared_game_slugs() {
+        for game in GameKind::SHARED {
+            assert_eq!(managed_game_kind(game.slug()).ok(), Some(game));
+        }
+        for other in ["minecraft", "valheim", "RUST", " rust", "unknown", ""] {
+            assert!(matches!(managed_game_kind(other), Err(ApiError::NotFound)));
+        }
+    }
+
     use axum::{body::to_bytes, extract::ConnectInfo, http::Request as HttpRequest};
     use helix_auth::{OpaqueToken, TokenDomain};
     use helix_state::{BootstrapInstallOutcome, BootstrapTokenHash};

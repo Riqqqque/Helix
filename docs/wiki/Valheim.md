@@ -52,7 +52,7 @@ Use one case-sensitive `Platform_UserID` per line, as shown in a player's F2 scr
 
 Start, Restart and deploys wait until the runtime reports that the server accepts connections. Stop gives Valheim up to 120 seconds to save the world and exit.
 
-Valheim backups stop the server. **Back up now** on a running Valheim server stops it (with the same 120-second save), archives the whole server folder, starts it again and waits until it is ready. Live backups without a restart are only for Java Minecraft. The archive leaves out only the Files trash. Mod installs, updates and removals make their own full backup first and need the server stopped anyway. See [Backups](https://github.com/Riqqqque/Helix/wiki/Backups) for restore, keep rules and the trash.
+Valheim backups stop the server. **Back up now** on a running Valheim server stops it (with the same 120-second save), archives the whole server folder, starts it again and waits until it is ready. Only JVM Minecraft servers with a responsive console can back up live. The archive leaves out only the Files trash. Mod installs, updates and removals make their own full backup first and need the server stopped anyway. See [Backups](https://github.com/Riqqqque/Helix/wiki/Backups) for restore, keep rules and the trash.
 
 ## Mods and modpacks
 

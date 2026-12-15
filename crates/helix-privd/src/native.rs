@@ -36,6 +36,7 @@ use std::{
 use uuid::Uuid;
 
 mod analytics;
+mod calcite;
 mod dont_starve_together;
 mod factorio;
 pub(crate) mod game_def;
@@ -226,6 +227,10 @@ struct ManagedModpackFile {
 }
 
 impl InstanceManifest {
+    fn is_calcite(&self) -> bool {
+        self.is_minecraft() && self.software == MinecraftSoftware::Calcite
+    }
+
     fn is_pumpkin(&self) -> bool {
         matches!(self.software, MinecraftSoftware::Pumpkin) && self.is_minecraft()
     }
@@ -765,7 +770,10 @@ impl NativeManager {
             let status = statuses.remove(&manifest.id);
             let data_path = self.instance_path(&manifest.id)?;
             let mut warnings = Vec::new();
-            if manifest.is_minecraft() && !data_path.join(manifest.artifact_name()).is_file() {
+            if manifest.is_minecraft()
+                && !manifest.is_calcite()
+                && !data_path.join(manifest.artifact_name()).is_file()
+            {
                 warnings.push("Server executable is missing".to_owned());
             }
             if manifest.is_vrising()
@@ -1570,6 +1578,7 @@ impl NativeManager {
             return Err("the Helix execution backend did not report a version".to_owned());
         }
         let supported_software = [
+            "calcite",
             "pumpkin",
             "paper",
             "purpur",
@@ -1630,6 +1639,7 @@ impl NativeManager {
 
     pub fn list_minecraft_versions(&self, software: MinecraftSoftware) -> Result<Value, String> {
         let (allows_latest, versions) = match software {
+            MinecraftSoftware::Calcite => (true, vec![calcite::resolve("latest")?.version]),
             MinecraftSoftware::Pumpkin => (true, self.pumpkin_versions()?),
             MinecraftSoftware::Paper => (
                 true,
@@ -1932,9 +1942,13 @@ impl NativeManager {
 
     pub fn api_capabilities(&self, id: &str) -> Result<Value, String> {
         let manifest = self.load_manifest(native_id(id))?;
-        let custom = manifest.is_minecraft() && manifest.software == MinecraftSoftware::Custom;
+        let fixed_runtime = manifest.is_minecraft()
+            && matches!(
+                manifest.software,
+                MinecraftSoftware::Custom | MinecraftSoftware::Calcite
+            );
         let mut actions = vec!["start", "stop", "restart", "kill", "backup"];
-        if !custom {
+        if !fixed_runtime {
             actions.push("update");
         }
         Ok(
@@ -1945,7 +1959,7 @@ impl NativeManager {
             "max_chunk_bytes": crate::server_files::CHUNK, "console_commands": manifest.is_minecraft(),
             "settings": manifest.is_minecraft(), "logs": true, "backups": true, "backup_download": true,
             "valheim_management": manifest.is_valheim(),
-            "runtime_changes": manifest.is_minecraft() && !custom, "server_scoped_credentials": true}),
+            "runtime_changes": manifest.is_minecraft() && !fixed_runtime, "server_scoped_credentials": true}),
         )
     }
 
@@ -3776,6 +3790,9 @@ impl NativeManager {
         F: FnMut(&str, u8),
     {
         validate_create_spec(spec)?;
+        if spec.software == MinecraftSoftware::Calcite && overlay.is_some() {
+            return Err("Calcite nightly is available only for a new Minecraft server.".to_owned());
+        }
         if matches!(spec.software, MinecraftSoftware::Pumpkin) && overlay.is_some() {
             return Err("Pumpkin world and plugin conversion is not a safe automatic migration; create a separate server and import only verified compatible data from a backup".to_owned());
         }
@@ -3861,8 +3878,10 @@ impl NativeManager {
             } else {
                 self.resolve_artifact(resolved_spec.software, resolved_spec.version.trim())?
             };
-            if !matches!(artifact.software, MinecraftSoftware::Pumpkin)
-                && (artifact.java_version < 17 || artifact.java_version > 25)
+            if !matches!(
+                artifact.software,
+                MinecraftSoftware::Pumpkin | MinecraftSoftware::Calcite
+            ) && (artifact.java_version < 17 || artifact.java_version > 25)
             {
                 return Err(format!(
                     "Minecraft {} requires Java {}, which this Helix release does not manage yet",
@@ -3885,8 +3904,15 @@ impl NativeManager {
                 30,
             );
             let pumpkin = matches!(artifact.software, MinecraftSoftware::Pumpkin);
-            let jar_path = data_path.join(if pumpkin { "pumpkin" } else { "server.jar" });
-            let artifact_sha256 = self.download_artifact(&artifact, &jar_path)?;
+            let calcite = artifact.software == MinecraftSoftware::Calcite;
+            let artifact_sha256 = if calcite {
+                // Docker verifies the image by digest. No binary lives in the writable world folder.
+                self.docker(["pull", calcite::IMAGE], 600)?;
+                calcite::image_digest()?.to_owned()
+            } else {
+                let path = data_path.join(if pumpkin { "pumpkin" } else { "server.jar" });
+                self.download_artifact(&artifact, &path)?
+            };
             write_new_file(&data_path.join("eula.txt"), b"eula=true\n", 0o640)?;
             let rcon_password = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
             let properties = if pumpkin {
@@ -3911,14 +3937,18 @@ impl NativeManager {
             )?;
 
             progress(
-                if pumpkin {
+                if calcite {
+                    "Pinning the native Calcite runtime (no Java)"
+                } else if pumpkin {
                     "Pinning the native Pumpkin runtime (no Java)"
                 } else {
                     "Pinning the Java runtime"
                 },
                 48,
             );
-            let runtime_image = if pumpkin {
+            let runtime_image = if calcite {
+                calcite::IMAGE.to_owned()
+            } else if pumpkin {
                 self.pumpkin_runtime()?
             } else {
                 self.resolve_runtime_image(artifact.java_version)?
@@ -5107,6 +5137,7 @@ impl NativeManager {
         requested_version: &str,
     ) -> Result<Artifact, String> {
         match software {
+            MinecraftSoftware::Calcite => calcite::resolve(requested_version),
             MinecraftSoftware::Pumpkin => self.resolve_pumpkin(requested_version),
             MinecraftSoftware::Custom => {
                 Err("custom JAR servers use the local artifact import flow".to_owned())
@@ -6340,25 +6371,30 @@ impl NativeManager {
         if let Some(def) = manifest.managed_game_def() {
             return self.create_managed_game_container(def, manifest, data_path);
         }
+        let args = Self::minecraft_container_args(manifest, data_path);
+        self.docker_owned(&args, DOCKER_TIMEOUT_SECONDS)?;
+        Ok(())
+    }
+
+    fn minecraft_container_args(manifest: &InstanceManifest, data_path: &Path) -> Vec<String> {
         let restart = if manifest.start_on_boot {
             "unless-stopped"
         } else {
             "no"
         };
-        let memory_limit = u64::from(manifest.memory_mb).saturating_add(if manifest.is_pumpkin() {
-            0
-        } else {
-            1024
-        });
-        let minimum_heap = manifest.memory_mb.min(1024);
+        let memory_limit = u64::from(manifest.memory_mb).saturating_add(
+            if manifest.is_pumpkin() || manifest.is_calcite() {
+                0
+            } else {
+                1024
+            },
+        );
         let game_tcp = format!("0.0.0.0:{0}:{0}/tcp", manifest.game_port);
         let game_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.game_port);
         let rcon = format!("127.0.0.1:{0}:{0}/tcp", manifest.rcon_port);
         let mount = format!("type=bind,src={},dst=/data", data_path.display());
         let user = format!("{}:{}", manifest.run_uid, manifest.run_uid);
         let memory = format!("{memory_limit}m");
-        let xms = format!("-Xms{minimum_heap}M");
-        let xmx = format!("-Xmx{}M", manifest.memory_mb);
         let instance_label = format!("io.helix.instance={}", manifest.id);
         let version_label = format!("io.helix.minecraft.version={}", manifest.minecraft_version);
         let mut args = vec![
@@ -6407,61 +6443,63 @@ impl NativeManager {
             "--publish".to_owned(),
             game_tcp,
             "--publish".to_owned(),
-            game_udp,
-            "--publish".to_owned(),
             rcon,
             "--stop-timeout".to_owned(),
-            "45".to_owned(),
+            if manifest.is_calcite() { "60" } else { "45" }.to_owned(),
             "--log-opt".to_owned(),
             "max-size=20m".to_owned(),
             "--log-opt".to_owned(),
             "max-file=5".to_owned(),
-            "--entrypoint".to_owned(),
-            "java".to_owned(),
-            manifest.runtime_image.clone(),
-            xms,
-            xmx,
+            "--label".to_owned(),
+            custom_flags_label(&manifest.custom_jvm_flags),
         ];
-        if let Some(entrypoint) = args.iter().position(|arg| arg == "--entrypoint") {
-            args.insert(entrypoint, custom_flags_label(&manifest.custom_jvm_flags));
-            args.insert(entrypoint, "--label".to_owned());
-        }
-        args.extend(merged_jvm_flags(
-            manifest.memory_mb,
-            &manifest.custom_jvm_flags,
-        ));
-        if manifest.is_pumpkin() {
-            let unused_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.game_port);
-            if let Some(index) = args.iter().position(|arg| arg == &unused_udp) {
-                args.drain(index - 1..=index);
-            }
-            let entry = args
-                .iter()
-                .position(|arg| arg == "--entrypoint")
-                .ok_or("Missing runtime entrypoint")?;
-            args.truncate(entry + 1);
-            args.pop();
+        if manifest.is_calcite() {
+            // Calcite uses vanilla server.properties, including UDP Query and loopback RCON.
+            args.extend([
+                "--publish".to_owned(),
+                game_udp,
+                "--env".to_owned(),
+                "CALCITE_PROPERTY_AUTO_UPDATE=off".to_owned(),
+                "--env".to_owned(),
+                "CALCITE_PROPERTY_HOT_RESTART=false".to_owned(),
+                manifest.runtime_image.clone(),
+            ]);
+        } else if manifest.is_pumpkin() {
             args.extend([
                 "--publish".to_owned(),
                 format!("0.0.0.0:{0}:{0}/tcp", manifest.query_port),
                 "--publish".to_owned(),
                 format!("0.0.0.0:{0}:{0}/udp", manifest.query_port),
                 "--entrypoint".to_owned(),
+                "/data/pumpkin".to_owned(),
+                manifest.runtime_image.clone(),
             ]);
-            args.push("/data/pumpkin".to_owned());
-            args.push(manifest.runtime_image.clone());
-        } else if let Some(unix_args) = &manifest.unix_args {
-            args.push(format!("@{unix_args}"));
-            args.push("nogui".to_owned());
         } else {
-            args.push("-jar".to_owned());
-            args.push("server.jar".to_owned());
-            args.push("--nogui".to_owned());
+            args.extend([
+                "--publish".to_owned(),
+                game_udp,
+                "--entrypoint".to_owned(),
+                "java".to_owned(),
+                manifest.runtime_image.clone(),
+                format!("-Xms{}M", manifest.memory_mb.min(1024)),
+                format!("-Xmx{}M", manifest.memory_mb),
+            ]);
+            args.extend(merged_jvm_flags(
+                manifest.memory_mb,
+                &manifest.custom_jvm_flags,
+            ));
+            if let Some(unix_args) = &manifest.unix_args {
+                args.push(format!("@{unix_args}"));
+                args.push("nogui".to_owned());
+            } else {
+                args.push("-jar".to_owned());
+                args.push("server.jar".to_owned());
+                args.push("--nogui".to_owned());
+            }
         }
         insert_cpu_limit(&mut args, manifest.cpu_millis);
         insert_extra_ports(&mut args, &manifest.extra_ports);
-        self.docker_owned(&args, DOCKER_TIMEOUT_SECONDS)?;
-        Ok(())
+        args
     }
 
     fn create_validation_container(
@@ -6994,7 +7032,7 @@ impl NativeManager {
     }
 
     fn ready_timeout(&self, manifest: &InstanceManifest) -> Duration {
-        if manifest.uses_ready_marker() || manifest.modpack.is_some() {
+        if manifest.uses_ready_marker() || manifest.modpack.is_some() || manifest.is_calcite() {
             Duration::from_secs(20 * 60)
         } else {
             Duration::from_secs(6 * 60)
@@ -7317,6 +7355,9 @@ impl NativeManager {
     }
 
     fn update(&self, manifest: &InstanceManifest) -> Result<bool, String> {
+        if manifest.is_calcite() {
+            return Err(calcite::CHANGE_UNAVAILABLE.to_owned());
+        }
         if manifest.uses_ready_marker() {
             return self.update_ready_marker_game(manifest);
         }
@@ -7830,7 +7871,7 @@ impl NativeManager {
     pub fn set_custom_jvm_flags(&self, id: &str, flags: Vec<String>) -> Result<Value, String> {
         let flags = validate_custom_jvm_flags(&flags)?;
         let mut manifest = self.load_manifest(native_id(id))?;
-        if !manifest.is_minecraft() || manifest.is_pumpkin() {
+        if !manifest.is_minecraft() || manifest.is_pumpkin() || manifest.is_calcite() {
             return Err("custom Java flags are available for Java Minecraft servers".to_owned());
         }
         let _operation = self.begin_instance_operation(&manifest.id, "startup flag update")?;
@@ -9104,7 +9145,9 @@ fn validate_create_spec(spec: &MinecraftCreateSpec) -> Result<(), String> {
     } else if spec.custom_jar.is_some() {
         return Err("custom JAR details are only accepted for a custom server".to_owned());
     }
-    if !spec.version.eq_ignore_ascii_case("latest") {
+    if spec.software == MinecraftSoftware::Calcite {
+        calcite::resolve(spec.version.trim())?;
+    } else if !spec.version.eq_ignore_ascii_case("latest") {
         if matches!(spec.software, MinecraftSoftware::Pumpkin) {
             pumpkin::release_versions(spec.version.trim())?;
         } else {
@@ -9786,6 +9829,15 @@ fn numeric_version_parts(version: &str) -> Vec<u32> {
 
 fn minecraft_software_catalog() -> Vec<Value> {
     vec![
+        software_catalog_entry(
+            "calcite",
+            "Calcite",
+            "native_server",
+            "ready",
+            false,
+            "Calcite from calcitemc.com runs Minecraft Java Edition 26.4 in Calx without a JVM.",
+            "New servers only. Helix pins the official Linux x86-64 and ARM64 image for nightly-2026-12-14. The first start downloads game data from Mojang. No Bukkit plugins, Java mods or world conversion.",
+        ),
         software_catalog_entry(
             "pumpkin",
             "Pumpkin",
@@ -11423,6 +11475,7 @@ fn backup_retention_note(keep_count: u16, keep_days: u16) -> String {
 
 fn software_name(software: MinecraftSoftware) -> &'static str {
     match software {
+        MinecraftSoftware::Calcite => "Calcite",
         MinecraftSoftware::Pumpkin => "Pumpkin",
         MinecraftSoftware::Custom => "Custom JAR",
         MinecraftSoftware::Vanilla => "Vanilla",
@@ -11467,7 +11520,12 @@ pub(crate) struct BackupOutcome {
 /// can be archived without stopping. False means the console could not confirm
 /// it, and the caller falls back to stopping the server.
 fn pause_world_saves(manifest: &InstanceManifest) -> bool {
-    if !manifest.is_minecraft() || manifest.is_pumpkin() || manifest.rcon_password.is_empty() {
+    // Native servers take a stopped backup until their flush semantics are verified.
+    if !manifest.is_minecraft()
+        || manifest.is_pumpkin()
+        || manifest.is_calcite()
+        || manifest.rcon_password.is_empty()
+    {
         return false;
     }
     if rcon_command(manifest.rcon_port, &manifest.rcon_password, "save-off").is_err() {
@@ -12121,10 +12179,26 @@ mod tests {
             custom_jar: None,
         };
         validate_create_spec(&spec).unwrap();
+
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let mut calcite = MinecraftCreateSpec {
+                software: MinecraftSoftware::Calcite,
+                ..spec
+            };
+            validate_create_spec(&calcite).unwrap();
+            calcite.eula_accepted = false;
+            assert!(validate_create_spec(&calcite).is_err());
+            calcite.eula_accepted = true;
+            calcite.pumpkin_bedrock_port = Some(19132);
+            assert!(validate_create_spec(&calcite).is_err());
+            calcite.pumpkin_bedrock_port = None;
+            calcite.version = "1.21.8".to_owned();
+            assert!(validate_create_spec(&calcite).is_err());
+        }
     }
 
-    #[test]
-    fn minecraft_manifests_without_kind_still_load_and_vrising_roundtrips() {
+    fn example_minecraft_manifest() -> InstanceManifest {
         let minecraft = serde_json::json!({
             "schema_version": 1,
             "id": "f2210f81-6b2d-4f4f-badc-c9cf2f80b7ca",
@@ -12147,7 +12221,55 @@ mod tests {
             "run_uid": 20000,
             "created_at_unix_ms": 1
         });
-        let manifest: InstanceManifest = serde_json::from_value(minecraft).unwrap();
+        serde_json::from_value(minecraft).unwrap()
+    }
+
+    #[test]
+    fn calcite_uses_the_official_image_and_preserves_java_and_pumpkin_launches() {
+        let path = Path::new("/games/test");
+        let mut manifest = example_minecraft_manifest();
+        let args = NativeManager::minecraft_container_args(&manifest, path);
+        assert!(args.ends_with(&["-jar".into(), "server.jar".into(), "--nogui".into()]));
+        assert!(args.contains(&"-Xmx4096M".to_owned()));
+        manifest.software = MinecraftSoftware::Pumpkin;
+        manifest.query_port = 25566;
+        let args = NativeManager::minecraft_container_args(&manifest, path);
+        assert!(args.ends_with(&["/data/pumpkin".into(), manifest.runtime_image.clone()]));
+        assert!(args.contains(&"0.0.0.0:25566:25566/udp".to_owned()));
+        assert!(!args.contains(&"0.0.0.0:25565:25565/udp".to_owned()));
+
+        manifest.software = MinecraftSoftware::Calcite;
+        manifest.query_port = 0;
+        manifest.java_version = 0;
+        manifest.minecraft_version = calcite::VERSION.to_owned();
+        manifest.runtime_image = calcite::IMAGE.to_owned();
+        let args = NativeManager::minecraft_container_args(&manifest, path);
+        assert!(args.ends_with(&[
+            "--env".into(),
+            "CALCITE_PROPERTY_AUTO_UPDATE=off".into(),
+            "--env".into(),
+            "CALCITE_PROPERTY_HOT_RESTART=false".into(),
+            calcite::IMAGE.into()
+        ]));
+        assert!(args.contains(&"4096m".to_owned()));
+        assert!(args.contains(&"20000:20000".to_owned()));
+        assert!(args.contains(&"127.0.0.1:30000:30000/tcp".to_owned()));
+        assert!(args.contains(&"0.0.0.0:25565:25565/tcp".to_owned()));
+        assert!(args.contains(&"--read-only".to_owned()));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.starts_with("-X") || arg == "java" || arg.ends_with(".jar"))
+        );
+        assert_eq!(manifest.settings_name(), "server.properties");
+        assert!(!args.contains(&"--entrypoint".to_owned()));
+        assert!(args.windows(2).any(|pair| pair == ["--stop-timeout", "60"]));
+        assert!(!pause_world_saves(&manifest));
+    }
+
+    #[test]
+    fn minecraft_manifests_without_kind_still_load_and_vrising_roundtrips() {
+        let manifest = example_minecraft_manifest();
         assert_server_api_game_coverage(&manifest);
         assert!(manifest.is_minecraft());
         assert_eq!(manifest.query_port, 0);
@@ -12245,6 +12367,7 @@ mod tests {
         fs::write(backups.join("1787799939239.tar.gz"), "backup bytes").unwrap();
         for (kind, software) in [
             (GameKind::Minecraft, MinecraftSoftware::Paper),
+            (GameKind::Minecraft, MinecraftSoftware::Calcite),
             (GameKind::Minecraft, MinecraftSoftware::Pumpkin),
             (GameKind::Minecraft, MinecraftSoftware::Custom),
             (GameKind::VRising, MinecraftSoftware::Vanilla),
@@ -12265,8 +12388,18 @@ mod tests {
             assert_eq!(capabilities["console_commands"], manifest.is_minecraft());
             assert_eq!(
                 capabilities["runtime_changes"],
-                manifest.is_minecraft() && software != MinecraftSoftware::Custom
+                manifest.is_minecraft()
+                    && !matches!(
+                        software,
+                        MinecraftSoftware::Custom | MinecraftSoftware::Calcite
+                    )
             );
+            if manifest.is_calcite() {
+                let actions = capabilities["actions"].as_array().unwrap();
+                assert!(!actions.iter().any(|action| action == "update"));
+                assert!(manager.update(&manifest).is_err());
+                assert!(manager.set_custom_jvm_flags(&id, Vec::new()).is_err());
+            }
             let read = manager
                 .api_files(
                     &id,
@@ -12556,6 +12689,7 @@ mod tests {
         assert_eq!(
             ready,
             HashSet::from([
+                "calcite",
                 "pumpkin",
                 "paper",
                 "purpur",

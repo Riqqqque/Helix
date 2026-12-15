@@ -28,6 +28,14 @@ The installer itself only checks for Linux, systemd, and a 64-bit CPU, so other
 systemd distributions may install. They are not tested. Features built on APT,
 such as **Linux updates** and the one-click Hooks, need Debian or Ubuntu.
 
+## Check which version you will install
+
+The command below fetches the installer from `main`. By default it builds
+the [latest release](https://github.com/Riqqqque/Helix/releases/latest), which can differ from the
+[features in the current source](https://github.com/Riqqqque/Helix/wiki/Roadmap-and-Status#changes-in-the-1140-source).
+For an existing installation, read [how to upgrade](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#check-repair-and-upgrade)
+and back up your dashboard state first.
+
 ## Install
 
 SSH into the server and run:
@@ -117,6 +125,7 @@ Open **Servers → New server**, pick a game, choose a name and memory, and
 create it. Helix downloads the server software, starts the container, and waits
 until the game is ready. Each game has its own page:
 [Servers and Marketplace](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace),
+[Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite),
 [Hytale](https://github.com/Riqqqque/Helix/wiki/Hytale),
 [Pumpkin](https://github.com/Riqqqque/Helix/wiki/Pumpkin), and
 [Valheim](https://github.com/Riqqqque/Helix/wiki/Valheim).
