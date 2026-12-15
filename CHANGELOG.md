@@ -4,6 +4,19 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.14.1 - 2026-12-14
+
+### Fixed
+
+- The updater now saves the dashboard and gateway images using their
+  immutable image digests. It still uses container IDs to check that other
+  workloads stayed running. This fixes a “No such image” error during
+  rollback preparation.
+- If an older broker hits this error, it stops before replacing the running
+  containers. Back up the dashboard and use the [installer](https://github.com/Riqqqque/Helix#install)
+  with the existing deployment settings to upgrade the broker. Custom
+  deployments must preserve their own paths and configuration.
+
 ## 1.14.0 - 2026-12-14
 
 ### Home and recovery

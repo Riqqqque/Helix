@@ -66,7 +66,7 @@ header, and returns:
 | --- | --- |
 | `schema_version` | `1` |
 | `api_version` | `v1` |
-| `helix_version` | The running Helix version, for example `1.14.0` |
+| `helix_version` | The running Helix version, for example `1.14.1` |
 | `openapi_url` | `/api/v1/openapi.json` |
 | `contract_scope` | `server-management` |
 | `capabilities` | The current session's capabilities |
@@ -80,7 +80,7 @@ header, and returns:
 header. Discovery and OpenAPI keep working when the host broker is down, so
 neither is a health check.
 
-The 1.14.0 source describes 173 method and path pairs under `/api/v1`,
+The 1.14.1 source describes 173 method and path pairs under `/api/v1`,
 including host, storage, network, Docker, security, terminal, machine,
 Strand and dashboard routes alongside server management. Many broker
 responses remain open objects. Check the [Dashboard API Reference](https://github.com/Riqqqque/Helix/wiki/Dashboard-API-Reference)

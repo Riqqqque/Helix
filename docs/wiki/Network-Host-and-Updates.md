@@ -253,7 +253,11 @@ type `UPDATE HELIX`. Then the broker:
    `helix-rollback`, copies the current `helix-privd` and `helix-terminald`,
    and takes a dashboard state snapshot in
    `/srv/helix/dashboard/backups/helix-update-<time>.db`.
-   **In Helix 1.14.0, a failed snapshot blocks installation.**
+   **A failed snapshot blocks installation.** Starting with 1.14.1, the
+   broker tags the exact running images by digest. If an older broker
+   reports “No such image” here, the running containers are still intact.
+   Back up the dashboard and upgrade the broker using the original installation
+   method. Preserve the existing data paths, environment and broker configuration.
 7. Builds the new dashboard, gateway, broker, and terminal images.
 8. Starts `helix-finalize-update.service` and restarts.
 
