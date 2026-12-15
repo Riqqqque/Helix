@@ -1,0 +1,451 @@
+/* Host and Storage share the same card rhythm, including lazy-loaded panels. */
+:is(.page--host, .page--storage) {
+  --system-pad: clamp(16px, 1.6vw, 24px);
+  --system-radius: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+:is(.page--host, .page--storage) .page-head .eyebrow {
+  display: none;
+}
+
+:is(.page--host, .page--storage) :is(.surface, .update-hero, .storage-space-intro, .disk-tile) {
+  border-radius: var(--system-radius);
+}
+
+:is(.page--host, .page--storage) .section-title h2,
+.page--storage .storage-space-intro h2,
+.page--host .update-hero-body > strong {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+:is(.page--host, .page--storage) .section-title p,
+.page--storage .storage-space-intro p,
+.page--host .update-hero-body > span,
+.page--host .helix-update-copy span {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* The last three facts are processes, uptime and load. The five machine
+   identifiers stay together in the quieter row below the live numbers. */
+.page--host .host-facts {
+  grid-template-columns: repeat(15, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+  border: 0;
+  background: none;
+}
+
+.page--host .host-facts > div {
+  grid-column: span 3;
+  min-width: 0;
+  min-height: 0;
+  gap: 7px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--system-radius);
+  background: color-mix(in srgb, var(--surface) 70%, var(--bg));
+}
+
+.page--host .host-facts > div > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.page--host .host-facts :is(span, small) {
+  font-size: 12px;
+}
+
+.page--host .host-facts strong {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.page--host .host-facts > div:nth-last-child(-n + 3) {
+  order: -1;
+  grid-column: span 5;
+  padding: var(--system-pad);
+  background: var(--surface);
+}
+
+.page--host .host-facts > div:nth-last-child(-n + 3) > span {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.page--host .host-facts > div:nth-last-child(-n + 3) strong {
+  margin-top: 5px;
+  font-size: clamp(23px, 2.25vw, 34px);
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.045em;
+}
+
+.page--host .host-facts > div:nth-last-child(-n + 3) > span::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 3px;
+}
+
+.page--host .host-facts > div:nth-last-child(2) > span::before {
+  background: #7bbcff;
+}
+
+.page--host .host-facts > div:last-child > span::before {
+  background: var(--good);
+}
+
+.page--host :is(.update-hero, .helix-update-line, .section-title) {
+  flex-wrap: wrap;
+  padding: 18px var(--system-pad);
+}
+
+.page--host .update-hero-body {
+  flex-basis: min(320px, 100%);
+}
+
+.page--host :is(.update-hero-actions, .package-heading-actions, .helix-update-actions) {
+  max-width: 100%;
+}
+
+.page--host .helix-update-copy strong {
+  font-size: 15px;
+}
+
+.page--host .helix-update-copy span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.page--host .host-columns {
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  gap: 20px;
+}
+
+.page--host :is(.host-columns, .host-docker) {
+  margin-top: 20px;
+}
+
+.page--host .host-table-scroll {
+  overflow-x: auto;
+}
+
+.page--host .services-table {
+  min-width: 490px;
+}
+
+.page--host .services-table th:nth-child(2) {
+  width: 104px;
+}
+
+.page--host .services-table th:last-child {
+  width: auto;
+}
+
+.page--host .services-table .state-label {
+  border: 0;
+  padding: 0;
+  font-size: 12px;
+  text-transform: capitalize;
+}
+
+.page--host .services-table .state-label::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.page--host .docker-panel__head,
+.page--host .package-pagination,
+.page--storage .file-pagination {
+  flex-wrap: wrap;
+}
+
+.page--host :is(.docker-list, .docker-row, .docker-row > div) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.page--host .docker-row {
+  border-radius: 11px;
+  background: var(--surface-raised);
+}
+
+.page--host .docker-panel--compact .docker-row {
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  font-size: 13px;
+}
+
+/* Storage */
+.page--storage .storage-space-intro {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 24px;
+  padding: var(--system-pad);
+  padding-right: 44px;
+  margin-bottom: 18px;
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.page--storage .storage-space-intro > div:first-of-type {
+  flex: 1 1 450px;
+}
+
+.page--storage .storage-space-intro__facts {
+  flex: 1 1 270px;
+  justify-content: flex-start;
+}
+
+.page--storage .storage-space-intro__facts > span {
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: normal;
+}
+
+.page--storage .storage-space-intro__dismiss {
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+  border-radius: 9px;
+}
+
+.page--storage .storage-space-intro__dismiss:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.page--storage .disk-map {
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 16px;
+}
+
+.page--storage .disk-tile {
+  grid-template-columns: 21px minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr auto auto;
+  gap: 8px 10px;
+  padding: var(--system-pad);
+}
+
+.page--storage .disk-tile-icon {
+  width: 21px;
+  height: 23px;
+  color: var(--muted);
+  border: 0;
+}
+
+.page--storage .disk-tile-copy {
+  display: contents;
+}
+
+.page--storage .disk-tile-copy span {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 23px;
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.page--storage .disk-tile-copy :is(strong, small) {
+  grid-column: 1 / -1;
+}
+
+.page--storage .disk-tile-copy strong {
+  font-size: clamp(26px, 2.3vw, 34px);
+  letter-spacing: -0.045em;
+  margin-top: 6px;
+}
+
+.page--storage .disk-tile-copy small {
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.page--storage .disk-tile-usage {
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  margin-block: 8px;
+  font-size: 13px;
+}
+
+.page--storage .disk-tile-usage .progress {
+  order: -1;
+  height: 13px;
+  border-radius: 4px;
+  background: var(--line);
+}
+
+.page--storage .disk-tile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.page--storage .disk-tile-actions .button {
+  flex: 1 1 122px;
+  max-width: 170px;
+  min-height: 40px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.page--storage .section-title--spaced {
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 26px;
+}
+
+.page--storage .file-toolbar {
+  padding: 14px var(--system-pad);
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.page--storage .breadcrumbs {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.page--storage .breadcrumbs > span {
+  flex-shrink: 0;
+}
+
+.page--storage .file-actions {
+  flex-wrap: wrap;
+  overflow: visible;
+  gap: 8px;
+}
+
+.page--storage .file-name > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.page--storage .file-name svg {
+  flex: none;
+}
+
+.page--storage button.file-name svg,
+.page--storage .file-row--parent svg {
+  color: var(--accent);
+}
+
+/* Keep sticky headers opaque as the file, package and service rows scroll. */
+:is(.page--host, .page--storage) .data-table th {
+  height: 40px;
+  background: var(--surface-raised);
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+:is(.page--host, .page--storage) .data-table td {
+  height: 50px;
+  padding-block: 10px;
+  font-size: 13px;
+}
+
+:is(.page--host, .page--storage) .data-table td strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+:is(.page--host, .page--storage) .data-table td small,
+.page--storage .file-type,
+.page--storage .file-pagination > :is(label, span) {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.page--storage .breadcrumbs button,
+.page--host .package-filter-bar button,
+.page--host .package-pagination,
+:is(.page--host, .page--storage) .search-box input {
+  font-size: 12px;
+}
+
+@media (max-width: 1310px) {
+  .page--host .host-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1120px) {
+  .page--host .host-facts {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .page--host .host-facts > div:nth-last-child(-n + 3) {
+    grid-column: span 2;
+  }
+  .page--host .host-facts > div:nth-child(5) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .page--host .update-hero-body {
+    flex: auto;
+  }
+  .page--host .docker-panel--compact .docker-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px 10px;
+  }
+  .page--host .docker-row > div {
+    grid-column: 2 / -1;
+  }
+  .page--host .docker-row > span:nth-child(3) {
+    grid-column: 2;
+  }
+  .page--host .docker-row > em {
+    grid-column: 2 / -1;
+  }
+  .page--host .package-heading-actions .search-box,
+  .page--storage .file-actions .search-box {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+  .page--storage .file-actions .button {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 640px) {
+  :is(.page--host, .page--storage) {
+    --system-radius: 14px;
+  }
+  .page--host .host-facts > div:nth-last-child(-n + 3) {
+    grid-column: span 3;
+    padding: 14px;
+  }
+  .page--host .host-facts > div:last-child {
+    grid-column: 1 / -1;
+  }
+  .page--host .host-facts > div:nth-last-child(-n + 3) > span {
+    font-size: 13px;
+  }
+  .page--storage .disk-tile-actions .button {
+    max-width: none;
+  }
+}

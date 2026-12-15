@@ -1,3 +1,4 @@
+import './prism-system.css';
 import { useState } from 'preact/hooks';
 import type { HostInventory } from './control-api';
 import type { DashboardData } from './dashboard-model';

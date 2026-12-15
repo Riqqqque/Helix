@@ -23,11 +23,21 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
-## Changes in the 1.14.1 source
+## Changes in the 1.15.0 source
 
 The [latest published release](https://github.com/Riqqqque/Helix/releases/latest) determines what
 the standard installer fetches. The source tree can be ahead of that tag.
 Check the installed version before relying on these features.
+
+- [Quick switch](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#quick-switch)
+  opens a page or game server by name.
+- Home shows host readings above your widgets. You can expand a note or
+  add a shortcut without entering layout mode.
+- [Server cards](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#reading-a-server-card)
+  show recent CPU activity. Host and Storage use the same Prism layout as
+  the rest of the dashboard.
+
+### Upgrading from 1.13 or earlier
 
 - [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) adds the Calx server from
   [calcitemc.com](https://calcitemc.com/), pinned to `nightly-2026-12-14`
@@ -43,6 +53,9 @@ Check the installed version before relying on these features.
 
 | Release | Highlights |
 | --- | --- |
+| 1.15.0 | Prism dashboard, Quick switch, Home summary, expanded notes and server CPU charts |
+| 1.14.1 | [Updater fix](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates) for “No such image” during rollback preparation |
+| 1.14.0 | Home recovery, bundled game icons and Calcite support |
 | 1.13.0 | Player analytics for Minecraft servers |
 | 1.12.0 | Custom Java flags and single add or remove port operations through the API |
 | 1.11.2 | Stopping a Minecraft server that is still starting works |

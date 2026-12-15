@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addableDashboardSections, hideDashboardPage, moveVisibleNavigationItem, showDashboardPage } from './dashboard-page-catalog';
 import {
+  applyDashboardColors,
   moveNavigationItem,
   normalizeHiddenPages,
   normalizeNavigationOrder,
@@ -15,6 +16,18 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('dashboard preferences', () => {
+  it('keeps primary button text readable for custom accents and restores theme defaults', () => {
+    const style = { setProperty: vi.fn(), removeProperty: vi.fn() };
+    vi.stubGlobal('document', { documentElement: { style } });
+    const apply = (accent: string) => applyDashboardColors({ accent, text: '', surface: '' });
+    apply('#b5a6ff');
+    expect(style.setProperty).toHaveBeenCalledWith('--accent-ink', '#000000');
+    apply('#191333');
+    expect(style.setProperty).toHaveBeenCalledWith('--accent-ink', '#ffffff');
+    apply('');
+    expect(style.removeProperty).toHaveBeenCalledWith('--accent-ink');
+  });
+
   it('repairs stale, duplicate, and unknown navigation entries', () => {
     expect(normalizeNavigationOrder(['servers', 'overview', 'servers', 'unknown'])).toEqual([
       'servers',

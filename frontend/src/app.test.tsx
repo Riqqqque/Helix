@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import render from 'preact-render-to-string';
-import { Dashboard, liveStatus } from './app';
+import { Dashboard, liveStatus, switchResults } from './app';
 import { DiskMap } from './workspace-pages';
-import type { HostInventory } from './control-api';
+import type { HostInventory, ManagedServer } from './control-api';
 
 const dashboardProps = {
   user: {
@@ -20,6 +20,18 @@ const dashboardProps = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('dashboard shell', () => {
+  it('limits quick switching to visible pages and servers, with deep links', () => {
+    const server = { id: 'amp:1234abcd', name: 'Valley', software: 'Paper' } as ManagedServer;
+    expect(switchResults(['home'], [server], 'valley')).toEqual([]);
+    expect(switchResults(['servers'], [server], ' VAL ')[0]?.href).toBe('#servers/amp%3A1234abcd');
+    expect(switchResults(['storage'], [], 'disk')[0]?.href).toBe('#storage');
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify([server.id]) });
+    expect(switchResults(['servers'], [server], 'valley')).toEqual([]);
+    const html = render(<Dashboard {...dashboardProps} />);
+    expect(html).toContain('aria-label="Quick switch"');
+    expect(html).toContain('/helix-mark.svg');
+  });
+
   it('only shows Connected after all live resources respond', () => {
     const markup = render(<Dashboard {...dashboardProps} />);
     expect(markup).toContain('>Connecting<');

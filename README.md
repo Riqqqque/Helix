@@ -34,29 +34,29 @@
 
 | I want to… | Open |
 | --- | --- |
-| Put shortcuts, notes and live graphs on my start page | [Home → Edit layout](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home) |
+| Put shortcuts, notes and live graphs on my start page | [Home → Customize](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home) |
 | Find what filled a drive | [Storage → Analyze space](https://github.com/Riqqqque/Helix/wiki/Storage-and-Files) |
 | Start a game server or bring one over from AMP or Pterodactyl | [Servers → New server](#game-servers) · [Migration guide](https://github.com/Riqqqque/Helix/wiki/Server-Migration) |
 | Check service health, ports and Linux updates | [Overview, Network and Host](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates) |
 | Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-## What’s new in 1.14.1
+## What’s new in 1.15.0
 
-This README follows the `1.14.1` source tree. The installer uses the
-[latest published release](https://github.com/Riqqqque/Helix/releases/latest).
-If you’re on [v1.13.0](https://github.com/Riqqqque/Helix/releases/tag/v1.13.0),
-the following changes require an update.
+**Prism** gives Home, Servers, Storage and Host a new layout. Keep your
+saved widgets, shortcuts, notes and colors.
 
-- **Home protects conflicting edits.** If two browsers change the same Home,
-  Helix tries to keep both versions. If they won’t fit, sync pauses and you
-  can export your edits. Clearing a name while typing keeps the Home and its
-  note pages intact.
-- **Game icons come with Helix.** All 14 games have local icons. Your uploaded
-  images and selected presets take priority, including on modpack servers.
-- **Calcite joins the Minecraft choices.** Try a fresh Java Edition 26.4
-  world on the [Calx server](https://calcitemc.com/). [Read the nightly limits](#calcite-nightly)
-  before choosing it.
+- **Jump to a server.** Press **Ctrl+K** (**Cmd+K** on macOS) or open
+  [Quick switch](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#quick-switch).
+  Type a page or server name and select a result.
+- **Check the host from Home.** See CPU, memory and root disk usage above
+  your widgets. Add a shortcut or expand a note without opening the editor.
+- **Compare game servers.** See recent CPU activity, memory use and player
+  counts on each card when the readings are available.
+
+The installer uses the [latest published release](https://github.com/Riqqqque/Helix/releases/latest).
+See the [changelog](CHANGELOG.md) for earlier changes, including Home
+recovery, the updater fix and [Calcite support](#calcite-nightly).
 
 ## Install
 

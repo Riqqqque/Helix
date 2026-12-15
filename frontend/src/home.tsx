@@ -1,7 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentType } from 'preact';
 import type { PreferenceSyncStatus } from './use-dashboard-preferences';
-import { serverIsLive, serverStatusSummary, serverStatusTone, type HostInventory, type ManagedServer } from './control-api';
+import { serverIsLive, serverStatusLabel, serverStatusTone, type HostInventory, type ManagedServer } from './control-api';
+import type { LoadPhase } from './dashboard-model';
+import { readForgottenImportedServers, readHiddenImportedServers } from './imported-server-visibility';
+import { ServerArtwork } from './server-artwork';
+import { serverDetailHash } from './server-hash';
+import { Dialog } from './modal';
+import './prism-home.css';
 import { calculatePercent, formatBytes, formatDuration, formatPercent } from './format';
 import {
   exportHomeWidgetsClipboard,
@@ -70,7 +76,24 @@ interface HomeLiveData {
   servers: ManagedServer[];
 }
 
+interface HomeReadings extends HomeLiveData {
+  serverNotice: string | null;
+  hostNotice: string | null;
+  inventoryNotice: string | null;
+}
+
+function readingNotice(label: string, phase?: LoadPhase): string | null {
+  if (phase === 'loading') return `Loading ${label.toLowerCase()}…`;
+  if (phase === 'error') return `${label} unavailable`;
+  if (phase === 'stale') return `${label} out of date`;
+  return null;
+}
+
 export interface HomePageProps extends HomeLiveData {
+  serversEnabled?: boolean;
+  serversPhase?: LoadPhase;
+  overviewPhase?: LoadPhase;
+  inventoryPhase?: LoadPhase;
   csrfToken: string;
   displayName: string;
   templates: HomeTemplate[];
@@ -104,7 +127,7 @@ function ShortcutMark({ name, url, icon, size = 22 }: { name: string; url: strin
     setFailed(false);
   }, [resolved]);
   if (resolved !== null && !failed) {
-    return <img class="home-shortcut-icon" src={resolved} alt="" width={size} height={size} onError={() => setFailed(true)} />;
+    return <img class="home-shortcut-icon" referrerPolicy="no-referrer" src={resolved} alt="" width={size} height={size} onError={() => setFailed(true)} />;
   }
   return <span class="home-shortcut-badge" aria-hidden="true">{shortcutLetter(name)}</span>;
 }
@@ -282,6 +305,51 @@ function WeatherWidget({ widget, editing, onChange, csrfToken }: {
   );
 }
 
+function HomeMetric({ label, percent, used, total }: {
+  label: string;
+  percent: number | null;
+  used?: number | bigint | undefined;
+  total?: number | bigint | undefined;
+}) {
+  const value = percent === null ? '—' : used === undefined ? formatPercent(percent) : formatBytes(used);
+  const capacity = total === undefined || percent === null ? '' : formatBytes(total);
+  const [amount, unit] = value.split(' ');
+  const sameUnit = unit !== undefined && capacity.endsWith(` ${unit}`);
+  return (
+    <div class="prism-home-metric">
+      <span>{label}</span>
+      <strong>{sameUnit ? amount : value}{capacity && <small> / {capacity}</small>}</strong>
+      <div aria-hidden="true"><i style={{ width: `${Math.max(0, Math.min(100, percent ?? 0))}%` }} /></div>
+    </div>
+  );
+}
+
+function HomeSummary({ overview, inventory, servers, serverNotice, hostNotice, inventoryNotice }: HomeReadings) {
+  const memory = overview?.memory;
+  // The root filesystem avoids counting bind mounts of the same disk twice.
+  const root = inventory?.mounts.find((mount) => mount.target === '/');
+  const fallback = overview?.storage.mounts.find((mount) => mount.mountPoint === '/');
+  const used = root?.usedBytes ?? fallback?.usedBytes;
+  const total = root?.sizeBytes ?? fallback?.totalBytes;
+  const online = servers.filter((server) => serverIsLive(server.status)).length;
+  let headline = 'Host overview';
+  if (servers.length === 1) headline = online ? '1 server online' : 'No servers online';
+  if (servers.length > 1) headline = `${online} of ${servers.length} servers online`;
+  const detail = hostNotice ?? (overview === null ? 'Host metrics unavailable' : `Up ${formatDuration(overview.uptimeSeconds)} · ${overview.cpu.logicalCores} logical cores · Helix ${overview.helixVersion}`);
+  return (
+    <section class="prism-home-summary" aria-label="Home server">
+      <div class="prism-home-label"><Icon name="servers" size={14} />Home server</div>
+      <h2>{serverNotice ?? headline}</h2>
+      <p>{[detail, inventoryNotice].filter(Boolean).join(' · ')}</p>
+      <div class="prism-home-metrics">
+        <HomeMetric label="CPU" percent={overview?.cpu.usagePercent ?? null} />
+        <HomeMetric label="Memory" used={memory?.usedBytes} total={memory?.totalBytes} percent={memory ? calculatePercent(memory.usedBytes, memory.totalBytes) : null} />
+        <HomeMetric label="Root disk" used={used} total={total} percent={used !== undefined && total !== undefined ? calculatePercent(used, total) : null} />
+      </div>
+    </section>
+  );
+}
+
 function HostWidget({ overview, inventory }: Pick<HomePageProps, 'overview' | 'inventory'>) {
   const memory = overview === null
     ? null
@@ -314,22 +382,30 @@ function GraphsWidget({ overview, inventory }: Pick<HomePageProps, 'overview' | 
   );
 }
 
-function ServersWidget({ servers }: Pick<HomePageProps, 'servers'>) {
+function ServersWidget({ servers, serverNotice }: Pick<HomeReadings, 'servers' | 'serverNotice'>) {
   const ordered = useMemo(
     () => servers.slice().sort((left, right) => Number(serverIsLive(right.status)) - Number(serverIsLive(left.status))).slice(0, 5),
     [servers],
   );
+  if (serverNotice && !ordered.length) return <div class="home-widget__empty">{serverNotice}</div>;
   return (
     <div class="home-server-list">
       {ordered.map((server) => (
-        <a href="#servers" key={server.id}>
-          <span class={`status-dot status-dot--${serverStatusTone(server.status)}`} />
-          <strong>{server.name}</strong>
-          <small>{serverStatusSummary(server.status, server.playersOnline, server.maxPlayers, server.playerCountVerified, server.manager)}</small>
-          <span>{server.manager === 'helix' ? 'Helix' : 'AMP'}</span>
+        <a href={serverDetailHash(server.id)} key={server.id}>
+          <ServerArtwork server={server} />
+          <div>
+            <strong>{server.name}</strong>
+            <small>{server.software} {server.version} · {server.manager === 'helix' ? 'Helix' : 'AMP'}</small>
+          </div>
+          {!serverNotice && serverIsLive(server.status) && server.playerCountVerified &&
+            <small class="prism-player-count">{server.playersOnline}/{server.maxPlayers} players</small>}
+          <span>
+            {!serverNotice && <span class={`status-dot status-dot--${serverStatusTone(server.status)}`} />}
+            {serverNotice ?? serverStatusLabel(server.status, server.manager)}
+          </span>
         </a>
       ))}
-      {ordered.length === 0 && <div class="home-widget__empty">No servers yet. <a href="#servers">Open Servers</a> to create the first native instance.</div>}
+      {ordered.length === 0 && <div class="home-widget__empty">No visible servers. <a href="#servers">Open Servers</a></div>}
     </div>
   );
 }
@@ -560,16 +636,21 @@ function WidgetBody({ widget, editing, onChange, data, csrfToken, canManageDocke
   widget: HomeWidget;
   editing: boolean;
   onChange: (patch: Partial<HomeWidget>) => void;
-  data: HomeLiveData;
+  data: HomeReadings;
   csrfToken: string;
   canManageDocker: boolean;
   onSessionExpired: () => void;
 }) {
   if (widget.kind === 'clock') return <ClockWidget />;
-  if (widget.kind === 'host') return <HostWidget overview={data.overview} inventory={data.inventory} />;
-  if (widget.kind === 'graphs') return <GraphsWidget overview={data.overview} inventory={data.inventory} />;
-  if (widget.kind === 'servers') return <ServersWidget servers={data.servers} />;
-  if (widget.kind === 'storage') return <StorageWidget inventory={data.inventory} />;
+  if (widget.kind === 'host' || widget.kind === 'graphs') {
+    const Widget = widget.kind === 'host' ? HostWidget : GraphsWidget;
+    const notice = [data.hostNotice, data.inventoryNotice].filter(Boolean).join(' · ');
+    return <>{notice && <p class="prism-reading-notice">{notice}</p>}<Widget overview={data.overview} inventory={data.inventory} /></>;
+  }
+  if (widget.kind === 'servers') return <ServersWidget servers={data.servers} serverNotice={data.serverNotice} />;
+  if (widget.kind === 'storage') return data.inventoryNotice
+    ? <div class="home-widget__empty">{data.inventoryNotice}</div>
+    : <StorageWidget inventory={data.inventory} />;
   if (widget.kind === 'docker') return <DockerInventoryPanel csrfToken={csrfToken} canManage={canManageDocker} compact onSessionExpired={onSessionExpired} />;
   if (widget.kind === 'weather') return <WeatherWidget widget={widget} editing={editing} onChange={onChange} csrfToken={csrfToken} />;
   if (widget.kind === 'note') return <NoteWidget widget={widget} editing={editing} onChange={onChange} />;
@@ -599,8 +680,35 @@ function WidgetBody({ widget, editing, onChange, data, csrfToken, canManageDocke
   return (
     <a class="home-shortcut" href={href} target="_blank" rel="noopener noreferrer" title={hostname} aria-label={`${widget.title} (${hostname})`}>
       <ShortcutMark name={widget.title} url={href} icon={widget.icon} size={64} />
-      <span><strong>{widget.title}</strong></span>
+      <span class="prism-shortcut-title"><strong>{widget.title}</strong></span>
+      <Icon name="external" size={15} />
     </a>
+  );
+}
+
+type ShortcutDetails = Pick<HomeWidget, 'title' | 'url' | 'icon'>;
+
+function AddShortcutDialog({ onAdd, onClose }: { onAdd: (shortcut: ShortcutDetails) => void; onClose: () => void }) {
+  const [name, setName] = useState('');
+  const [address, setAddress] = useState('');
+  const url = normalizeShortcutUrl(address);
+  const valid = url.length > 0 && url.length <= 2_048;
+  const title = name.trim();
+  return (
+    <Dialog title="Add shortcut" onClose={onClose}>
+      <form class="dialog-form" onSubmit={(event) => {
+        event.preventDefault();
+        if (valid && title) onAdd({ title, url, icon: shortcutIconUrl({ name: title, url, icon: null }) ?? '' });
+      }}>
+        <label><span>Name</span><input required maxLength={80} value={name} onInput={(event) => setName(event.currentTarget.value)} /></label>
+        <label><span>Web address</span><input required maxLength={2_048} value={address} type="url" placeholder="https://example.com" onInput={(event) => setAddress(event.currentTarget.value)} /></label>
+        {address.trim() && !valid && <small role="alert">{url.length > 2_048 ? 'The encoded address exceeds 2,048 characters.' : 'Use a complete http:// or https:// address.'}</small>}
+        <div class="dialog-actions">
+          <button class="button button--quiet" type="button" onClick={onClose}>Cancel</button>
+          <button class="button button--primary" type="submit" disabled={!valid || !title}>Add shortcut</button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -634,7 +742,7 @@ function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, onCopyTo
             {range(min.h, GRID_MAX_HEIGHT).map((rows) => <option key={rows} value={rows}>{rows} rows · {rows * GRID_ROW_PX + (rows - 1) * 12}px</option>)}
           </select>
         </label>
-        <label><span>Accent</span><span class="home-color-control"><input type="color" value={widget.color || '#d7f64d'} onInput={(event) => onChange({ color: event.currentTarget.value.toLowerCase() })} /><button type="button" onClick={() => onChange({ color: '' })}>Use Home color</button></span></label>
+        <label><span>Accent</span><span class="home-color-control"><input type="color" value={widget.color || '#b5a6ff'} onInput={(event) => onChange({ color: event.currentTarget.value.toLowerCase() })} /><button type="button" onClick={() => onChange({ color: '' })}>Use Home color</button></span></label>
         {otherHomes.length > 0 && (
           <label>
             <span>Copy to another Home</span>
@@ -761,11 +869,26 @@ function HomeTemplatePanel({ templates, activeHomeId, onHomeChange, onClose }: {
   );
 }
 
-export function HomePage({ overview, inventory, servers, displayName, templates, activeHomeId, syncStatus, onHomeChange, csrfToken, homeFocus, onHomeFocusToggle, canManageDocker, onSessionExpired }: HomePageProps) {
+export function HomePage({ overview, inventory, servers, serversEnabled = true, serversPhase, overviewPhase, inventoryPhase, displayName, templates, activeHomeId, syncStatus, onHomeChange, csrfToken, homeFocus, onHomeFocusToggle, canManageDocker, onSessionExpired }: HomePageProps) {
+  const visibleServers = useMemo(() => {
+    if (!serversEnabled) return [];
+    const hidden = new Set([...readHiddenImportedServers(), ...readForgottenImportedServers()]);
+    return servers.filter((server) => !hidden.has(server.id));
+  }, [servers, serversEnabled]);
+  const readings: HomeReadings = {
+    overview,
+    inventory,
+    servers: visibleServers,
+    serverNotice: serversEnabled ? readingNotice('Server status', serversPhase) : null,
+    hostNotice: readingNotice('Host metrics', overviewPhase),
+    inventoryNotice: readingNotice('Inventory', inventoryPhase),
+  };
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [settingsWidgetId, setSettingsWidgetId] = useState<string | null>(null);
+  const [addingShortcut, setAddingShortcut] = useState(false);
+  const [expandedNoteId, setExpandedNoteId] = useState<string | null>(null);
   const gridRef = useRef<HTMLElement | null>(null);
   const [gridWidth, setGridWidth] = useState(0);
   const [preview, setPreview] = useState<GridItem[] | null>(null);
@@ -796,6 +919,11 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
   const activeTemplate = templates.find((template) => template.id === activeHomeId) ?? templates[0]!;
   const isCurrent = useCurrentHome(templates, activeHomeId);
   const widgets = activeTemplate.widgets;
+  const expandedNote = expandedNoteId === null ? undefined : widgets.find((widget) => widget.id === expandedNoteId && widget.kind === 'note');
+  useEffect(() => {
+    setExpandedNoteId(null);
+    setAddingShortcut(false);
+  }, [activeTemplate.id]);
   const existingShortcutUrls = useMemo(() => homeShortcutUrls(widgets), [widgets]);
   const otherHomes = templates.filter((template) => template.id !== activeTemplate.id);
 
@@ -809,13 +937,18 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
   const updateWidget = (id: string, patch: Partial<HomeWidget>): void => {
     changeWidgets((current) => current.map((widget) => widget.id === id ? { ...widget, ...patch } : widget));
   };
-  const addWidget = (kind: HomeWidgetKind): void => {
+  const canAddWidget = (): boolean => {
     if (widgets.length >= MAX_WIDGETS_PER_HOME || remainingWidgetSlots(templates) <= 0) {
       setLayoutNotice(`Widget limit reached. Each Home holds ${MAX_WIDGETS_PER_HOME} widgets, with ${MAX_TOTAL_WIDGETS} across all Homes.`);
       setAdding(false);
-      return;
+      return false;
     }
-    changeWidgets((current) => [...current, makeWidget(kind)]);
+    return true;
+  };
+  const addWidget = (kind: HomeWidgetKind, shortcut?: ShortcutDetails): void => {
+    if (!canAddWidget()) return;
+    changeWidgets((current) => [...current, { ...makeWidget(kind), ...shortcut }]);
+    setLayoutNotice(null);
     setAdding(false);
   };
   const layout = useMemo(() => resolveLayout(widgets), [widgets]);
@@ -1077,7 +1210,17 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
   return (
     <div class="page page--home" style={{ '--home-accent': activeTemplate.accent }}>
       <div class="page-head home-page-head">
-        <div><span class="eyebrow">{activeTemplate.name}</span><h1>Home</h1><p>{displayName.trim().length > 0 ? `Welcome, ${displayName.trim()}. Arrange this workspace around how you run this host.` : 'Your at-a-glance workspace. Arrange it around how you run this host.'}</p></div>
+        <div>
+          <h1>{editing || homeFocus ? activeTemplate.name : displayName.trim() ? `Welcome back, ${displayName.trim()}` : 'Welcome back'}</h1>
+          <div class={`home-local-note home-local-note--${syncStatus}`} role="status">
+            {!editing && !homeFocus && <span class="prism-home-name">{activeTemplate.name}</span>}
+            <Icon name={syncStatus === 'synced' ? 'check' : syncStatus === 'local' || syncStatus === 'conflict' ? 'warning' : 'refresh'} size={14} />
+            <span>{syncStatus === 'synced' ? 'Saved to Helix' : syncStatus === 'saving' ? 'Saving…' : syncStatus === 'loading' ? 'Loading your layout…'
+              : syncStatus === 'conflict' ? 'Home sync paused. Export your edits, then free space for both copies.'
+              : 'Changes haven’t synced. Export important edits before closing this tab.'}</span>
+            {(syncStatus === 'local' || syncStatus === 'conflict') && <button class="button button--quiet" type="button" onClick={() => downloadHomeTemplate(activeTemplate)}>Export this Home</button>}
+          </div>
+        </div>
         <div class="page-head-actions home-page-actions">
           {editing && <button class="button button--quiet" type="button" onClick={() => setAdding((value) => !value)}><Icon name="plus" size={15} />Add widget</button>}
           {editing && <button class="button button--quiet" type="button" disabled={homarrLoading} onClick={() => void loadHomarr()}>{homarrLoading ? 'Reading Homarr…' : 'Import from Homarr'}</button>}
@@ -1107,15 +1250,8 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
           )}
           <button class={`button${homeFocus ? ' button--primary' : ' button--quiet'}`} type="button" aria-pressed={homeFocus} onClick={onHomeFocusToggle}><Icon name="expand" size={15} />{homeFocus ? 'Exit full screen' : 'Full screen'}</button>
           <button class={`button${templatesOpen ? ' button--primary' : ' button--quiet'}`} type="button" aria-pressed={templatesOpen} onClick={() => setTemplatesOpen((value) => !value)}><Icon name="home" size={15} />Homes</button>
-          <button class={`button${editing ? ' button--primary' : ''}`} type="button" aria-pressed={editing} onClick={() => { if (!editing && widgets.some((widget) => widget.layout === undefined)) commitLayout(layout); setEditing((value) => !value); setAdding(false); setSettingsWidgetId(null); setSelectedWidgetId(null); finishDrag(); }}><Icon name={editing ? 'check' : 'edit'} size={15} />{editing ? 'Done editing' : 'Edit layout'}</button>
+          <button class={`button${editing ? ' button--primary' : ''}`} type="button" aria-pressed={editing} onClick={() => { if (!editing && widgets.some((widget) => widget.layout === undefined)) commitLayout(layout); setEditing((value) => !value); setAdding(false); setSettingsWidgetId(null); setSelectedWidgetId(null); finishDrag(); }}><Icon name={editing ? 'check' : 'edit'} size={15} />{editing ? 'Done editing' : 'Customize'}</button>
         </div>
-      </div>
-      <div class={`home-local-note home-local-note--${syncStatus}`} role="status">
-        <Icon name={syncStatus === 'synced' ? 'check' : syncStatus === 'local' || syncStatus === 'conflict' ? 'warning' : 'refresh'} size={14} />
-        <span>{syncStatus === 'synced' ? 'Saved to Helix' : syncStatus === 'saving' ? 'Saving…' : syncStatus === 'loading' ? 'Loading your layout…'
-          : syncStatus === 'conflict' ? 'Home sync paused. Export your edits, then free space for both copies.'
-          : 'Changes haven’t synced. Export important edits before closing this tab.'}</span>
-        {(syncStatus === 'local' || syncStatus === 'conflict') && <button class="button button--quiet" type="button" onClick={() => downloadHomeTemplate(activeTemplate)}>Export this Home</button>}
       </div>
       {templatesOpen && <HomeTemplatePanel templates={templates} activeHomeId={activeTemplate.id} onHomeChange={onHomeChange} onClose={() => setTemplatesOpen(false)} />}
       {editing && homarrOpen && (
@@ -1172,6 +1308,15 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
         return <WidgetSettings key={widget.id} widget={widget} rect={rect} otherHomes={otherHomes} onChange={(patch) => updateWidget(widget.id, patch)} onResize={(span) => setWidgetRect(widget.id, { x: rect.x, y: rect.y, ...span })} onCopyToHome={(homeId) => { setSelectedWidgetId(widget.id); applyPaste([widget], homeId); }} onClose={() => setSettingsWidgetId(null)} />;
       })()}
       {layoutNotice !== null && <div class="home-layout-notice" role="status"><Icon name="check" size={14} /><span>{layoutNotice}</span></div>}
+      {!editing && !homeFocus && (
+        <>
+          <HomeSummary {...readings} />
+          <div class="prism-home-heading">
+            <h2>{orderedWidgets[0]?.kind === 'shortcut' ? 'Shortcuts' : 'Your widgets'}</h2>
+            <button class="prism-home-action" type="button" disabled={syncStatus === 'loading'} onClick={() => { if (canAddWidget()) setAddingShortcut(true); }}><Icon name="plus" size={15} />Add shortcut</button>
+          </div>
+        </>
+      )}
       <section
         ref={gridRef}
         class={`home-grid${editing ? ' is-editing' : ''}${stacked ? ' is-stacked' : ''}${floating !== null ? ' is-arranging' : ''}`}
@@ -1211,15 +1356,30 @@ export function HomePage({ overview, inventory, servers, displayName, templates,
                 beginPointer(event, widget.id, 'move');
               }}>
                 <div>{widget.kind === 'shortcut' ? <ShortcutMark name={widget.title} url={widget.url} icon={widget.icon} size={16} /> : <Icon name={widgetIcons[widget.kind]} size={16} />}<h2>{widget.title}</h2></div>
+                {!editing && serversEnabled && widget.kind === 'servers' && <a class="prism-home-action" href="#servers">View all <Icon name="chevron" size={14} /></a>}
+                {!editing && widget.kind === 'note' && <button class="prism-home-action" type="button" onClick={() => setExpandedNoteId(widget.id)} aria-label={`Expand ${widget.title}`}><Icon name="expand" size={15} /></button>}
               </header>
               {editing && <WidgetToolbar widget={widget} canDrag={!stacked} copied={copyFlash.flash === 'copied' && copiedSource === widget.id} onGrab={(event) => beginPointer(event, widget.id, 'move')} onSettings={() => { setSelectedWidgetId(widget.id); setSettingsWidgetId((current) => current === widget.id ? null : widget.id); }} onCopy={() => { setSelectedWidgetId(widget.id); copyWidgets([widget], 'selection'); }} onRemove={() => { if (settingsWidgetId === widget.id) setSettingsWidgetId(null); changeWidgets((current) => current.filter((candidate) => candidate.id !== widget.id)); }} />}
-              <WidgetBody widget={widget} editing={editing} onChange={(patch) => updateWidget(widget.id, patch)} data={{ overview, inventory, servers }} csrfToken={csrfToken} canManageDocker={canManageDocker} onSessionExpired={onSessionExpired} />
+              {!serversEnabled && widget.kind === 'servers'
+                ? <div class="home-widget__empty">Servers are disabled in Settings.</div>
+                : <WidgetBody widget={widget} editing={editing} onChange={(patch) => updateWidget(widget.id, patch)} data={readings} csrfToken={csrfToken} canManageDocker={canManageDocker} onSessionExpired={onSessionExpired} />}
               {editing && !stacked && <span class="home-widget__resize" role="presentation" title="Drag to resize" onPointerDown={(event) => beginPointer(event, widget.id, 'resize')} />}
             </article>
           );
         })}
-        {widgets.length === 0 && <div class="home-grid-empty"><Icon name="overview" size={26} /><strong>This Home is empty</strong><span>Use Add widget to build the layout you want.</span></div>}
+        {widgets.length === 0 && <div class="home-grid-empty"><Icon name="overview" size={26} /><strong>This Home is empty</strong><span>{editing ? 'Choose Add widget to get started.' : 'Choose Customize to add widgets.'}</span></div>}
       </section>
+      {addingShortcut && <AddShortcutDialog onClose={() => setAddingShortcut(false)} onAdd={(shortcut) => {
+        addWidget('shortcut', shortcut);
+        setAddingShortcut(false);
+      }} />}
+      {expandedNote && (
+        <Dialog wide title={expandedNote.title} onClose={() => setExpandedNoteId(null)}>
+          <div class="prism-expanded-note">
+            <NoteWidget key={expandedNote.id} widget={expandedNote} editing={false} onChange={(patch) => updateWidget(expandedNote.id, patch)} />
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

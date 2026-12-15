@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useMemo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -184,6 +185,7 @@ import {
   type InstallableMinecraftSoftware,
   type ServerManagerReadiness,
 } from "./server-manager-api";
+import "./prism-servers.css";
 
 function describeError(error: unknown): string {
   return error instanceof Error
@@ -2491,19 +2493,55 @@ function ServerActionDialog({
   );
 }
 
-function ServerRow({
+function ServerCpuHistory({ server }: { server: ManagedServer }) {
+  const gradient = useId();
+  const [samples, setSamples] = useState<number[]>([]);
+  // A successful dashboard refresh replaces the server object. Unrelated
+  // rerenders and failed polls retain it and must not add a sample.
+  useEffect(() => {
+    setSamples((history) => [...history.slice(-31), server.cpuPercent]);
+  }, [server]);
+  if (samples.length < 2) {
+    return <span class="prism-server-plot">Collecting CPU samples…</span>;
+  }
+  const peak = Math.max(1, ...samples);
+  const line = samples.map((value, index) => {
+    const x = (index * 300) / (samples.length - 1);
+    const y = 72 - (value / peak) * 65;
+    return `${index === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
+  }).join(" ");
+  return (
+    <svg
+      class="prism-server-plot"
+      viewBox="0 0 300 76"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={`CPU usage over the last ${samples.length} readings`}
+    >
+      <defs>
+        <linearGradient id={gradient} x2="0%" y2="100%">
+          <stop stop-color="currentColor" stop-opacity=".38" />
+          <stop offset="1" stop-color="currentColor" stop-opacity="0" />
+        </linearGradient>
+      </defs>
+      <path d="M0 12H300M0 42H300M0 72H300" stroke="currentColor" stroke-opacity=".18" stroke-dasharray="3 4" />
+      <path d={`${line}V76H0Z`} fill={`url(#${gradient})`} />
+      <path d={line} fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+function ServerCard({
   server,
   csrfToken,
   canManageServers,
   onRefresh,
-  onOpen,
   onSessionExpired,
 }: {
   server: ManagedServer;
   csrfToken: string;
   canManageServers: boolean;
   onRefresh: () => Promise<void>;
-  onOpen: () => void;
   onSessionExpired: () => void;
 }) {
   const [pending, setPending] = useState<ServerAction | null>(null);
@@ -2526,59 +2564,62 @@ function ServerRow({
     ? undefined
     : "Requires games.manage permission";
   return (
-    <div class="server-row">
-      <button
-        class="server-identity server-identity--button"
-        type="button"
-        onClick={onOpen}
-      >
-        <ServerArtwork server={server} />
-        <span>
-          <strong>
-            {server.name}
-            <small class={`manager-badge manager-badge--${server.manager}`}>
-              {server.manager === "helix" ? "Helix" : "Imported"}
-            </small>
-          </strong>
-          <span>
-            {server.software} {server.version}
+    <article class="prism-server">
+      <a class="prism-server-open" href={serverDetailHash(server.id)} aria-label={`Open ${server.name}`}>
+        <div class="prism-server-top">
+          <ServerArtwork server={server} />
+          <span class={`prism-server-state prism-server-state--${serverStatusTone(server.status)}`}>
+            <span class={`status-dot status-dot--${serverStatusTone(server.status)}`} />
+            {serverStatusLabel(server.status, server.manager)}
           </span>
-          <small>{serverStatusLabel(server.status, server.manager)} · {server.instanceName}</small>
-        </span>
-      </button>
-      <div class="server-stat">
-        <span>Players</span>
-        <strong>
-          {serverPlayerHeadline(server)}
-        </strong>
-      </div>
-      <div class="server-stat">
-        <span>CPU</span>
-        <strong>{live ? formatPercent(server.cpuPercent) : "—"}</strong>
-      </div>
-      <div class="server-stat server-stat--memory">
+        </div>
+        <h2>{server.name}<Icon name="chevron" size={17} /></h2>
+        <p>
+          {server.kind === "minecraft" && !/minecraft/iu.test(server.software) && "Minecraft · "}
+          {server.software} {server.version}
+        </p>
+        <p class="prism-server-origin" title={server.instanceName}>
+          {server.manager === "helix" ? "Helix" : "Imported · AMP"} · {server.instanceName}
+        </p>
+        {live ? (
+          <>
+            <div class="prism-server-reading">
+              <span>CPU</span>
+              <strong>{formatPercent(server.cpuPercent)}</strong>
+            </div>
+            <ServerCpuHistory server={server} />
+          </>
+        ) : (
+          <span class="prism-server-plot prism-server-offline">No live activity</span>
+        )}
+      </a>
+      <div class="prism-server-reading">
         <span>Memory</span>
         <strong>
-          {showStats
-            ? `${formatBytes(server.memoryUsedMb * 1024 * 1024)} / ${formatBytes(server.memoryLimitMb * 1024 * 1024)}`
-            : `${formatMemoryGiB(server.memoryLimitMb)} limit`}
+          {showStats ? formatBytes(server.memoryUsedMb * 1024 * 1024) : ""}
+          {showStats && server.memoryLimitMb > 0 && " / "}
+          {server.memoryLimitMb > 0
+            ? `${formatMemoryGiB(server.memoryLimitMb)}${showStats ? "" : " limit"}`
+            : !showStats && "—"}
         </strong>
-        {live && (
-          <ProgressBar
-            value={memoryPercent}
-            tone={toneForPercent(memoryPercent)}
-          />
+      </div>
+      {live && server.memoryLimitMb > 0 && (
+        <ProgressBar value={memoryPercent} tone={toneForPercent(memoryPercent)} />
+      )}
+      <div class="prism-server-reading">
+        <span>Port <strong>{server.gamePort ?? "—"}</strong></span>
+        {serverReportsTps(server) && (
+          <span>
+            TPS <InfoTip label="About TPS" text="Ticks per second. A healthy Minecraft server runs at 20 TPS. Some servers do not report this reading over RCON." />
+            <strong>{live && server.tps !== null ? server.tps.toFixed(1) : "—"}</strong>
+          </span>
         )}
       </div>
-      <div class="server-stat">
-        <span>Port</span>
-        <strong>{server.gamePort ?? "—"}</strong>
-      </div>
-      <div class="server-stat">
-        <span>TPS</span>
-        <strong>{!serverReportsTps(server) || !live || server.tps === null ? "—" : server.tps.toFixed(1)}</strong>
-      </div>
-      <div class="server-actions">
+      <div class="prism-server-controls">
+        <span class="prism-server-players">
+          <Icon name="user" size={16} />
+          {serverPlayerHeadline(server)} players
+        </span>
         {primaryAction === "restart" ? (
           <button
             class="button button--quiet"
@@ -2602,15 +2643,18 @@ function ServerRow({
             Start
           </button>
         ) : null}
-        <button
-          class="button button--quiet"
-          type="button"
-          onClick={onOpen}
+        <div
+          class={`menu-wrap server-more ${menuOpen ? "is-open" : ""}`}
+          onFocusOut={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && menuOpen) {
+              setMenuOpen(false);
+              event.currentTarget.querySelector("button")?.focus();
+            }
+          }}
         >
-          <Icon name="chevron" size={15} />
-          Open
-        </button>
-        <div class={`menu-wrap server-more ${menuOpen ? "is-open" : ""}`}>
           <button
             class="icon-button"
             type="button"
@@ -2645,7 +2689,7 @@ function ServerRow({
               </button>
             )}
             {server.manager === "helix" &&
-              server.software.toLowerCase() !== "custom jar" && (
+              !/^(?:custom jar|calcite)$/iu.test(server.software.trim()) && (
               <button
                 type="button"
                 disabled={!canManageServers}
@@ -2702,7 +2746,7 @@ function ServerRow({
           onSessionExpired={onSessionExpired}
         />
       )}
-    </div>
+    </article>
   );
 }
 
@@ -6256,6 +6300,11 @@ function NativeServerPage({
                     <Icon name="info" size={15} />
                     Manual JAR updates
                   </span>
+                ) : detail.software.toLowerCase() === "calcite" ? (
+                  <span class="advanced-update-note">
+                    <Icon name="info" size={15} />
+                    Pinned Calcite build
+                  </span>
                 ) : detail.kind === "valheim" && detail.runtimeImage === "helix-valheim-runtime:3" ? (
                   <button class="button button--quiet" type="button" onClick={() => setTab("settings")}>
                     <Icon name="update" size={15} /> Software updates &amp; repair
@@ -8898,7 +8947,14 @@ export function ServersPage({
                     ? isManagedGameServer(server, filter)
                   : server.manager !== "helix"),
   );
-  const online = servers.filter((server) => server.status === "online").length;
+  const online = servers.filter((server) => serverIsLive(server.status));
+  const connected = online.reduce(
+    (total, server) => total + (server.playerCountVerified ? server.playersOnline : 0),
+    0,
+  );
+  const playerSummary = online.some((server) => !server.playerCountVerified)
+    ? connected > 0 ? `At least ${connected} connected` : "Player count unavailable"
+    : `${connected} ${connected === 1 ? "player" : "players"} connected`;
   const helixManaged = servers.filter(
     (server) => server.manager === "helix",
   ).length;
@@ -8915,8 +8971,12 @@ export function ServersPage({
   return (
     <div class="page page--servers">
       <PageHead
-        title="Servers"
-        detail="Native game hosting and clearly separated external connections."
+        title="Game servers"
+        detail={
+          data.servers.data === null
+            ? data.servers.phase === "loading" ? "Loading server status…" : "Server status unavailable"
+            : `${online.length} online · ${playerSummary}${data.servers.phase === "stale" ? " · Last known status" : ""}`
+        }
         actions={
           <>
             <button
@@ -8955,33 +9015,10 @@ export function ServersPage({
           </span>
         </div>
       )}
-      <section class="server-summary">
-        <div>
-          <span class="status-dot status-dot--good" />
-          <strong>{online}</strong>
-          <span>online</span>
-        </div>
-        <div>
-          <strong>{helixManaged}</strong>
-          <span>Helix managed</span>
-        </div>
-        <div>
-          <strong>{imported}</strong>
-          <span>imported</span>
-        </div>
-        <div>
-          <strong>
-            {servers.reduce((total, server) => total + (server.playerCountVerified ? server.playersOnline : 0), 0)}
-          </strong>
-          <span>players</span>
-        </div>
-        <p>
-          Native workloads stay under Helix; external managers remain separate.
-        </p>
-      </section>
       <nav class="server-game-filters" aria-label="Filter servers">
         <button
           class={filter === "all" ? "is-active" : ""}
+          aria-pressed={filter === "all"}
           type="button"
           onClick={() => setFilter("all")}
         >
@@ -8989,6 +9026,7 @@ export function ServersPage({
         </button>
         <button
           class={filter === "helix" ? "is-active" : ""}
+          aria-pressed={filter === "helix"}
           type="button"
           onClick={() => setFilter("helix")}
         >
@@ -9000,6 +9038,7 @@ export function ServersPage({
             <button
               key={entry.id}
               class={filter === entry.id ? "is-active" : ""}
+              aria-pressed={filter === entry.id}
               type="button"
               onClick={() => setFilter(entry.id)}
             >
@@ -9009,43 +9048,29 @@ export function ServersPage({
         {(imported > 0 || filter === "imported") && (
           <button
             class={filter === "imported" ? "is-active" : ""}
+            aria-pressed={filter === "imported"}
             type="button"
             onClick={() => setFilter("imported")}
           >
-            Connections <span>{imported}</span>
+            Imported <span>{imported}</span>
           </button>
         )}
       </nav>
-      <section class="server-list surface">
-        <div class="server-list-head">
-          <span>Server</span>
-          <span>Players</span>
-          <span>CPU</span>
-          <span>Memory</span>
-          <span>Port</span>
-          <span>
-            TPS{" "}
-            <InfoTip text="Ticks per second. 20 is a healthy Minecraft server. Helix asks over the local RCON console. Vanilla and most Fabric/Forge/Quilt servers do not answer, so this stays —." />
-          </span>
-          <span>Actions</span>
-        </div>
+      <section class="prism-server-grid" aria-label="Server list">
         {visibleServers.map((server) => (
-          <ServerRow
+          <ServerCard
             key={server.id}
             server={server}
             csrfToken={csrfToken}
             canManageServers={canManageServers}
             onRefresh={data.refresh}
-            onOpen={() => {
-              window.location.hash = serverDetailHash(server.id);
-            }}
             onSessionExpired={onSessionExpired}
           />
         ))}
         {data.servers.phase === "loading" && (
           <div class="table-state">Loading server workloads…</div>
         )}
-        {data.servers.phase !== "loading" && visibleServers.length === 0 && (
+        {data.servers.data !== null && data.servers.phase !== "loading" && visibleServers.length === 0 && (
           <div class="empty-state">
             <Icon name="servers" size={28} />
             <strong>
@@ -9054,9 +9079,13 @@ export function ServersPage({
                 : "No servers in this view"}
             </strong>
             <span>
-              {servers.length === 0
-                ? "Create a native Minecraft, V Rising, Valheim, or Terraria server with New server. Helix Native stays separate from any AMP import."
-                : "Create a native server, change the filter, or restore a hidden connection below."}
+              {hiddenServers.length > 0
+                ? "You can show a hidden connection under Removed and hidden."
+                : servers.length > 0
+                  ? "Choose another filter to see your servers."
+                  : canManageServers
+                    ? "Choose New server to host a game in Helix or copy an existing server."
+                    : "An administrator can add a game server here."}
             </span>
           </div>
         )}

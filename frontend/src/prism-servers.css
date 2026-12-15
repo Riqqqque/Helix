@@ -1,0 +1,237 @@
+.page--servers .server-game-filters {
+  gap: 8px;
+  margin: 0 0 18px;
+}
+
+.page--servers .server-game-filters button {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.page--servers .server-game-filters span {
+  padding: 2px 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.prism-server-grid {
+  display: grid;
+  /* Up to three cards, based on available room beside the navigation. */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(310px, (100% - 32px) / 3)), 1fr));
+  gap: 16px;
+}
+
+.prism-server-grid > :is(.empty-state, .table-state),
+.prism-server {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+
+.prism-server-grid > :is(.empty-state, .table-state) {
+  grid-column: 1 / -1;
+}
+
+.prism-server {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(16px, 1.65vw, 23px);
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  transition: background-color .15s, border-color .15s;
+}
+
+.prism-server:hover,
+.prism-server:focus-within {
+  background: var(--surface-hover);
+  border-color: color-mix(in srgb, var(--accent) 33%, var(--line));
+}
+
+.prism-server-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  border-radius: 10px;
+  color: var(--text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.prism-server-top,
+.prism-server-open h2,
+.prism-server-reading,
+.prism-server-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.prism-server .server-artwork {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+}
+
+/* GameMark sets the compact row size inline in shared artwork. */
+.prism-server .server-artwork .game-mark {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.prism-server .server-artwork > i {
+  display: none;
+}
+
+.prism-server-state,
+.prism-server-players,
+.prism-server-reading > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.prism-server-state {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.prism-server-state--good {
+  color: var(--good);
+}
+
+.prism-server-state--warning {
+  color: var(--warning);
+}
+
+.prism-server-open h2 {
+  margin: 18px 0 4px;
+  font-size: 21px;
+  line-height: 1.25;
+  letter-spacing: -.03em;
+}
+
+.prism-server-open h2 svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.prism-server-open:hover h2 svg {
+  color: var(--accent);
+}
+
+.prism-server-open p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.prism-server-open .prism-server-origin {
+  margin: 3px 0 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.prism-server-reading {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.prism-server-reading strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.prism-server-plot {
+  display: block;
+  width: 100%;
+  height: 76px;
+  margin-top: 5px;
+  color: var(--accent);
+}
+
+.prism-server:nth-child(even) svg.prism-server-plot {
+  color: color-mix(in srgb, var(--good) 78%, var(--accent));
+}
+
+span.prism-server-plot {
+  display: grid;
+  place-items: center;
+  border-bottom: 1px dashed var(--line-strong);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.prism-server-offline {
+  height: 116px;
+}
+
+.prism-server > .progress {
+  margin-top: 6px;
+}
+
+.prism-server-controls {
+  margin-top: 16px;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.prism-server-players {
+  margin-right: auto;
+  font-size: 13px;
+}
+
+.prism-server-players svg {
+  color: var(--muted);
+}
+
+.prism-server-controls > .button,
+.prism-server-controls .icon-button {
+  min-height: 36px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.prism-server-controls > .button {
+  padding: 0 11px;
+}
+
+.prism-server-controls .pop-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+  min-width: 168px;
+  border-radius: 12px;
+}
+
+.prism-server-controls .pop-menu button {
+  min-height: 38px;
+  border-radius: 7px;
+  font-size: 14px;
+}
+
+@media (max-width: 640px) {
+  .prism-server-grid {
+    gap: 12px;
+  }
+
+  .prism-server-controls > .button,
+  .prism-server-controls .icon-button,
+  .prism-server-controls .pop-menu button {
+    min-height: 42px;
+  }
+
+  .prism-server-controls .icon-button {
+    min-width: 42px;
+  }
+}

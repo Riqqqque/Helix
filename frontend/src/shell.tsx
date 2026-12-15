@@ -75,8 +75,8 @@ function useAuthTheme(): [ThemePreference, (theme: ThemePreference) => void] {
 function AuthBrand() {
   return (
     <div class="brand" aria-label="Helix">
-      <img src="/favicon-32.png?v=114" width="32" height="32" alt="" />
-      <span class="brand__wordmark">HELIX</span>
+      <img src="/helix-mark.svg" width="42" height="42" alt="" />
+      <span class="brand__wordmark">Helix</span>
     </div>
   );
 }

@@ -10,12 +10,24 @@ Settings page. Game servers have their own guide in
 | Area | What it holds |
 | --- | --- |
 | Sidebar | The page list, an **Arrange** button, **Settings** pinned at the bottom, a connection dot, and a **Help** link to this wiki. |
-| Top bar | Host name and current page, the time of the last update, the bell menu, a refresh button, the theme menu, and your account menu with **Sign out**. |
+| Top bar | Host name and current page, [Quick switch](#quick-switch), the time of the last update, the bell menu, a refresh button, the theme menu, and your account menu with **Sign out**. |
 | Background activity | A tray that lists running jobs (installs, backups, updates) with their stage and progress. It is safe to reload; Helix reattaches to the same jobs. Finished jobs can be dismissed. |
 
 Each page has its own address after `#`, for example `#storage` or
 `#servers`. An empty fragment opens Home, so a bookmarked dashboard lands on
 Home. Pages load on first use; hovering a sidebar link preloads it.
+
+### Quick switch
+
+Select **Quick switch** in the top bar or press **Ctrl+K** (**Cmd+K** on
+macOS). Type part of a page name, server name or server software name.
+Select a result or press **Enter** to open the first match. Press **Esc**
+to close the list without leaving your current page.
+
+Quick switch respects hidden pages and imported servers. Hiding **Servers**
+also removes game servers from the list. The keyboard shortcut is inactive
+in form fields and dialogs, on the Terminal page and in Home’s full-screen
+view.
 
 ### The bell menu
 
@@ -50,7 +62,7 @@ hidden. The top-bar refresh button asks for a fresh snapshot right away.
 
 ### Arranging pages
 
-Choose **Arrange** beside **Pages** in the sidebar, or use **Settings →
+Choose **Arrange** in the sidebar, or use **Settings →
 Navigation**, to:
 
 - move a page up or down;
@@ -63,6 +75,13 @@ server dashboard but leaves running servers alone. **Reset pages** restores
 the factory order with Globe hidden.
 
 ## Home
+
+The summary above the widgets shows CPU, memory and root disk usage, plus
+game server status when available. **Full screen** and **Customize** hide
+the summary to give the widgets more room.
+
+To add a link, select **Add shortcut** above the grid, enter a name and web
+address, then select **Add shortcut** again. Use **Customize** to move it.
 
 ### First Home
 
@@ -79,7 +98,7 @@ city or demo server.
 | Clock | The time and date. | 2 × 2 |
 | Host pulse | CPU, memory, load, uptime. | 2 × 3 |
 | Live graphs | CPU, memory, and load drawn from samples kept in this browser. Helix has no timeseries database. | 4 × 4 |
-| Servers | Your game servers and their state. | 2 × 3 |
+| Servers | Up to five servers, with live servers first. Select a server to open it or **View all** for the full list. | 2 × 3 |
 | Storage | Mounts and free space. | 2 × 3 |
 | Docker | Every container on this host. | 2 × 3 |
 | Weather | A five-day forecast for a city or postal code, in Celsius or Fahrenheit. | 3 × 3 |
@@ -99,7 +118,7 @@ loads, the tile shows the first letter of its name.
 
 ### Editing the layout
 
-Choose **Edit layout**. Home is a 12-column grid with 52-pixel rows.
+Choose **Customize**. Home is a 12-column grid with 52-pixel rows.
 
 - **Move:** drag a widget by its title bar or the grip in its toolbar. A
   dashed outline shows where it will land, and other widgets move out of the
@@ -166,6 +185,10 @@ before pasting it into a widget.
 the Home page to bring them back.
 
 ### Notes
+
+Select the expand icon in a note’s header to open a larger view of the
+same pages. **Quick editing** in the widget settings controls whether
+you can type there. Close the dialog to return to the grid.
 
 Notes are stored with your other preferences. They are not an encrypted vault.
 Addresses and reminders are fine; keep passwords, keys, tokens, and recovery
