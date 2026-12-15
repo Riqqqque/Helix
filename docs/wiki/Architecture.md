@@ -1,6 +1,6 @@
 # Architecture
 
-This guide maps the Helix 1.14.0 source. It covers the Rust crates, the frontend,
+This guide maps the Helix 1.14.1 source. It covers the Rust crates, the frontend,
 where data lives, which process runs with which privileges, and how a request
 moves through the system. For a plain-language tour, start with
 [How Helix Works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works).
@@ -21,7 +21,7 @@ flowchart LR
 ## Workspace crates
 
 The Cargo workspace (`Cargo.toml`) has twelve members. All share version
-`1.14.0`, edition 2024, `rust-version = "1.100"`, and the
+`1.14.1`, edition 2024, `rust-version = "1.100"`, and the
 `AGPL-3.0-or-later` license. `unsafe_code` is forbidden workspace-wide.
 
 | Crate | Builds | Role |

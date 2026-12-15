@@ -23,7 +23,7 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
-## Changes in the 1.14.0 source
+## Changes in the 1.14.1 source
 
 The [latest published release](https://github.com/Riqqqque/Helix/releases/latest) determines what
 the standard installer fetches. The source tree can be ahead of that tag.

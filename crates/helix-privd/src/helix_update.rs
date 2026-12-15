@@ -279,8 +279,8 @@ impl HelixUpdateManager {
         }
 
         progress("Recording a Helix-only rollback snapshot", 35);
-        let dashboard_previous_id = self.container_id(&self.host.dashboard_container)?;
-        let gateway_previous_id = self.container_id(&self.host.gateway_container)?;
+        let dashboard_previous_id = self.container_image_id(&self.host.dashboard_container)?;
+        let gateway_previous_id = self.container_image_id(&self.host.gateway_container)?;
         let unrelated_container_ids = self.unrelated_container_ids()?;
         self.docker(
             &[
@@ -895,6 +895,28 @@ impl HelixUpdateManager {
         )
     }
 
+    // Tag the immutable image used by the running container. A container ID
+    // or a mutable tag cannot reliably recover the installed build.
+    fn container_image_id(&self, name: &str) -> Result<String, String> {
+        let image = self.docker(
+            &[
+                "container".to_owned(),
+                "inspect".to_owned(),
+                "-f".to_owned(),
+                "{{.Image}}".to_owned(),
+                name.to_owned(),
+            ],
+            Duration::from_secs(20),
+        )?;
+        let id = image.trim();
+        if !id.strip_prefix("sha256:").is_some_and(|digest| {
+            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) {
+            return Err(format!("{name} did not return a Docker image digest"));
+        }
+        Ok(id.to_owned())
+    }
+
     fn container_id(&self, name: &str) -> Result<String, String> {
         let id = self
             .docker(
@@ -1504,12 +1526,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rollback_uses_image_digests_and_workload_checks_use_container_ids() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let docker = temp.path().join("docker");
+        let image = format!("sha256:{}", "a".repeat(64));
+        let container = "b".repeat(64);
+        fs::write(
+            &docker,
+            format!(
+                r#"#!/bin/sh
+case "$*" in
+    'container inspect -f {{{{.Image}}}} dashboard') echo '{image}' ;;
+    'container inspect -f {{{{.Image}}}} malformed') echo 'sha256:abcd' ;;
+    'inspect -f {{{{.Id}}}} dashboard') echo '{container}' ;;
+    *) echo '{container}' ;;
+esac
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&docker, fs::Permissions::from_mode(0o700)).unwrap();
+        let host = HostControlConfig {
+            docker_binary: docker,
+            ..HostControlConfig::default()
+        };
+        let updates = HelixUpdateManager::new(
+            HelixUpdateConfig::default(),
+            host,
+            Some(temp.path().to_owned()),
+        )
+        .unwrap();
+        assert_eq!(updates.container_image_id("dashboard").unwrap(), image);
+        assert_eq!(updates.container_id("dashboard").unwrap(), container);
+        assert!(updates.container_image_id("malformed").is_err());
+        assert!(updates.container_image_id("raw-container").is_err());
+    }
+
+    #[test]
     fn failed_dashboard_snapshot_blocks_the_update() {
+        let temp = tempfile::tempdir().unwrap();
         let host = HostControlConfig {
             docker_binary: PathBuf::from("/bin/false"),
             ..HostControlConfig::default()
         };
-        let updates = HelixUpdateManager::new(HelixUpdateConfig::default(), host, None).unwrap();
+        let updates = HelixUpdateManager::new(
+            HelixUpdateConfig::default(),
+            host,
+            Some(temp.path().to_owned()),
+        )
+        .unwrap();
         let error = updates.backup_state_snapshot().unwrap_err();
         assert!(error.contains("dashboard backup failed"));
     }

@@ -41,9 +41,9 @@
 | Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-## What’s new in 1.14.0
+## What’s new in 1.14.1
 
-This README follows the `1.14.0` source tree. The installer uses the
+This README follows the `1.14.1` source tree. The installer uses the
 [latest published release](https://github.com/Riqqqque/Helix/releases/latest).
 If you’re on [v1.13.0](https://github.com/Riqqqque/Helix/releases/tag/v1.13.0),
 the following changes require an update.
