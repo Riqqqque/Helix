@@ -8,6 +8,12 @@ ordering; it is not evidence that a feature works.
 Status vocabulary: **NOT STARTED**, **DESIGNING**, **IMPLEMENTING**,
 **IMPLEMENTED — UNVALIDATED**, **TESTED**, **BLOCKED**, **COMPLETE**.
 
+## 1.16.2
+
+The backup confirmation distinguishes stopped, live and stop-required
+backups. Job displays format archive and modpack download counters in
+binary units without changing the broker API.
+
 ## 1.16.1
 
 Modpack updates and server backups report stages through the existing job

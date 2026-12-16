@@ -74,6 +74,15 @@ export function formatBytes(bytes: number | bigint): string {
   return `${compactNumber.format(value)} ${units[unitIndex]}`;
 }
 
+// Only the broker's two transfer counters use a trailing KiB unit.
+export function formatJobStage(stage: string): string {
+  const match = / · (\d{1,12})(?: of (\d{1,12}) KiB| KiB written)$/u.exec(stage);
+  if (!match) return stage;
+  const done = formatBytes(Number(match[1]) * 1024);
+  const count = match[2] ? `${done} of ${formatBytes(Number(match[2]) * 1024)}` : `${done} written`;
+  return `${stage.slice(0, match.index)} · ${count}`;
+}
+
 export function formatPercent(value: number): string {
   return `${percentNumber.format(value)}%`;
 }
