@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { JobMeter } from './job-meter';
 import { StageText } from './hytale-sign-in';
 import { ApiError, getSystemOverview } from './api';
 import { OperationError } from './operation-error';
@@ -695,7 +696,7 @@ function OperationItem({ operation, history = false }: { operation: ResumableOpe
         <strong>{operation.label} · {operation.status}</strong>
         {history && <small>{new Date(operation.createdAtUnixMs).toLocaleString()}</small>}
         <span><StageText text={operation.stage} /></span>
-        {active && <progress max={100} value={operation.progressPercent}>{operation.progressPercent}%</progress>}
+        {active && <JobMeter job={operation} label={operation.label} />}
         {operation.error !== null && <OperationError message={operation.error} />}
       </div>
       {(!history || !active) && (

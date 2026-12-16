@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   bindOperationJournal,
+  lastOperationResponse,
   dismissOperationNotice,
   forgetResumableOperation,
   markOperationUnavailable,
@@ -61,6 +62,26 @@ describe('operation continuity journal', () => {
     expect(visibleOperationNotices(records, now + 11_000).map(item => item.id)).toEqual([id]);
     expect(visibleOperationNotices(records, now + 14_000)).toEqual([]);
     expect(records.find(item => item.id === id)?.error).toBe('Failed');
+  });
+
+  it('distinguishes confirmed contact from progress without extending notices or persisting checks', () => {
+    const memory = storage();
+    const unbind = bindOperationJournal('owner', memory);
+    try {
+      rememberOperationDispatch('/api/v1/servers/id/actions', { jobId: id }, undefined, now);
+      const running = { ...job, kind: 'server_update', status: 'running' as const };
+      updateResumableOperation(running, undefined, now + 1_000);
+      const [first] = readResumableOperations(undefined, now + 1_000);
+      expect(first?.label).toBe('Server update');
+      updateResumableOperation(running, undefined, now + 61_000);
+      const current = readResumableOperations(undefined, now + 61_000);
+      expect(current[0]).toEqual(first);
+      expect(lastOperationResponse(id)).toBe(now + 61_000);
+      expect(visibleOperationNotices(current, now + 61_000)).toEqual([]);
+    } finally {
+      unbind();
+    }
+    expect(lastOperationResponse(id)).toBeNull();
   });
 
   it('stops tracking missing jobs without asserting failure or resurrecting an expired notice', () => {

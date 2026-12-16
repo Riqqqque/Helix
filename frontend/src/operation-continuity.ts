@@ -11,6 +11,13 @@ export const OPERATION_CONTINUITY_EVENT = 'helix:operation-continuity';
 let inFlightMutationCount = 0;
 let refreshGuardInstalled = false;
 let activeJournal: StorageLike | null = null;
+// A successful read can return an unchanged job. Track contact per tab without
+// writing the journal, replaying a notice or claiming progress on every poll.
+const lastResponses = new Map<string, number>();
+
+export function lastOperationResponse(id: string): number | null {
+  return lastResponses.get(id) ?? null;
+}
 
 function refreshGuard(event: BeforeUnloadEvent): void {
   if (inFlightMutationCount === 0) return;
@@ -84,9 +91,13 @@ export function bindOperationJournal(userId: string, storage = browserStorage())
       fallback = null;
     },
   };
+  lastResponses.clear();
   activeJournal = journal;
   return () => {
-    if (activeJournal === journal) activeJournal = null;
+    if (activeJournal === journal) {
+      activeJournal = null;
+      lastResponses.clear();
+    }
   };
 }
 
@@ -202,12 +213,18 @@ export function updateResumableOperation(
   const records = readResumableOperations(storage, now);
   const existing = records.find((item) => item.id === job.id);
   if (!existing || (existing.status !== 'queued' && existing.status !== 'running')) return;
+  if (storage === activeJournal) {
+    if (job.status === 'running' || job.status === 'queued') {
+      lastResponses.set(job.id, now);
+    } else lastResponses.delete(job.id);
+  }
   const stage = job.stage.slice(0, 256);
   const error = job.error?.slice(0, 2_048) ?? null;
   if (existing.status === job.status && existing.stage === stage &&
       existing.progressPercent === job.progressPercent && existing.error === error) return;
   writeRecords(records.map((item) => item.id === job.id ? {
     ...item,
+    label: job.kind === 'server_update' ? 'Server update' : job.kind === 'server_backup' ? 'Server backup' : item.label,
     status: job.status,
     stage,
     progressPercent: job.progressPercent,
@@ -222,6 +239,7 @@ export function updateResumableOperation(
 
 export function markOperationUnavailable(id: string, storage = activeJournal, now = Date.now()): void {
   const records = readResumableOperations(storage, now);
+  if (storage === activeJournal) lastResponses.delete(id);
   const current = records.find(item => item.id === id);
   if (!current || (current.status !== 'queued' && current.status !== 'running')) return;
   writeRecords(records.map(item => item.id === id ? {
@@ -244,6 +262,7 @@ export function forgetResumableOperation(
   id: string,
   storage: StorageLike | null = activeJournal,
 ): void {
+  if (storage === activeJournal) lastResponses.delete(id);
   writeRecords(readResumableOperations(storage).filter((item) => item.id !== id), storage);
   notify();
 }

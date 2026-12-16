@@ -625,7 +625,12 @@ at once.
 ```
 
 `status` is `queued`, `running`, `complete` or `failed`. Only `complete` is
-success. A failed job still answers with HTTP `200`; read `error`.
+success. A failed job still answers with HTTP `200`. Read `error` for details.
+
+For modpack updates and backups, display `stage` alongside `progress_percent`.
+A stage can report new byte counts or startup checks while the percentage
+stays the same. `updated_at_unix_ms` records the last job update. Track the
+time of the last successful poll separately to detect connection issues.
 
 `GET /api/v1/automation/jobs/{job_id}/wait?timeout_seconds=12` returns the same
 record plus `finished`. It returns as soon as the job is `complete` or

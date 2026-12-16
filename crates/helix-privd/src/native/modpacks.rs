@@ -1,12 +1,12 @@
 use super::{
-    BackupCompression, FORGECDN_DOWNLOAD_HOSTS, InstalledModpack, InstanceManifest,
+    BackupCompression, FORGECDN_DOWNLOAD_HOSTS, InstalledModpack, InstanceManifest, JobProgress,
     MANIFEST_VERSION, MAX_METADATA_BYTES, MAX_MODPACK_LOCK_BYTES, MAX_SERVER_JAR_BYTES,
     MODPACK_LOCK_FILE, ManagedModpackFile, MinecraftCreateSpec, MinecraftModpackCreateSpec,
     MinecraftSoftware, ModpackLock, NativeManager, allocate_rcon_port, allocate_run_uid,
     backup_extract_argument, file_sha256, instance_name,
     marketplace::{curseforge_icon_proxy_url, modrinth_icon_proxy_url},
     now_unix_ms, require_https_host, run_program, server_properties, sync_directory,
-    validate_create_spec, write_manifest, write_new_file,
+    validate_create_spec, watch_output, write_manifest, write_new_file,
 };
 use helix_privd::mrpack::{
     MrpackLimits, extract_overrides, inspect_mrpack, json_u64, prepare_download_path,
@@ -85,6 +85,52 @@ struct ModpackActivation {
     moved_old_files: Vec<String>,
     activated_new_files: Vec<String>,
     old_lock_moved: bool,
+}
+
+fn transfer_milestone(done: u64, total: u64, start: u8, end: u8) -> u8 {
+    let span = end.saturating_sub(start);
+    let part = done
+        .min(total)
+        .saturating_mul(u64::from(span))
+        .checked_div(total)
+        .unwrap_or(0);
+    start.saturating_add(u8::try_from(part).unwrap_or(0))
+}
+
+fn download_with_progress(
+    path: &Path,
+    expected: u64,
+    stage: &str,
+    milestones: (u8, u8),
+    progress: &JobProgress<'_>,
+    download: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let (start, end) = milestones;
+    progress(stage, start);
+    watch_output(
+        path,
+        |bytes| {
+            let detail = format!(
+                "{stage} · {} of {} KiB",
+                bytes / 1024,
+                expected.div_ceil(1024)
+            );
+            progress(&detail, transfer_milestone(bytes, expected, start, end));
+        },
+        download,
+    )
+}
+
+fn report_startup(progress: &JobProgress<'_>, stage: &str, milestone: u8, elapsed: u64) {
+    // wait_for_minecraft invokes this after a failed ping and a live container check.
+    progress(
+        &format!(
+            "{stage} · waiting for Minecraft ({}m {:02}s)",
+            elapsed / 60,
+            elapsed % 60
+        ),
+        milestone,
+    );
 }
 
 impl NativeManager {
@@ -309,10 +355,10 @@ impl NativeManager {
     pub fn create_minecraft_modpack<F>(
         &self,
         request: &MinecraftModpackCreateSpec,
-        mut progress: F,
+        progress: F,
     ) -> Result<Value, String>
     where
-        F: FnMut(&str, u8),
+        F: Fn(&str, u8) + Sync,
     {
         if matches!(request.provider, helix_privd::ModpackProvider::Curseforge) {
             return self.create_curseforge_modpack(request, progress);
@@ -384,15 +430,24 @@ impl NativeManager {
                     .saturating_add(DISK_HEADROOM_BYTES),
             )?;
 
-            progress("Downloading the Modrinth-hosted .mrpack", 14);
             require_exact_https_host(&resolved.file_url, MODRINTH_CDN_HOST)?;
             let limits = MrpackLimits::default();
-            self.curl_no_redirect(
-                &resolved.file_url,
+            download_with_progress(
                 &archive_path,
-                limits.maximum_archive_bytes,
-                remaining_download_seconds(deadline)?,
+                resolved.file_size,
+                "Downloading the Modrinth pack",
+                (14, 20),
+                &progress,
+                || {
+                    self.curl_no_redirect(
+                        &resolved.file_url,
+                        &archive_path,
+                        limits.maximum_archive_bytes,
+                        remaining_download_seconds(deadline)?,
+                    )
+                },
             )?;
+            progress("Verifying the Modrinth archive", 21);
             let archive_metadata = fs::symlink_metadata(&archive_path)
                 .map_err(|_| "the downloaded modpack archive is unavailable".to_owned())?;
             if !archive_metadata.file_type().is_file()
@@ -458,14 +513,12 @@ impl NativeManager {
             for (index, file) in plan.files.iter().enumerate() {
                 ensure_before(deadline)?;
                 let output = prepare_download_path(&staging_path, &file.path, &limits)?;
-                let scaled_progress = index
-                    .saturating_mul(23)
-                    .checked_div(file_count)
-                    .unwrap_or(23);
-                let file_progress = 32 + u8::try_from(scaled_progress).unwrap_or(23);
                 progress(
-                    "Downloading and verifying declared server files",
-                    file_progress,
+                    &format!(
+                        "Downloading and verifying file {} of {file_count}",
+                        index + 1
+                    ),
+                    transfer_milestone(index as u64, file_count as u64, 32, 55),
                 );
                 self.curl_no_redirect(
                     &file.url,
@@ -566,14 +619,9 @@ impl NativeManager {
             self.wait_for_minecraft(
                 &manifest,
                 remaining_duration(deadline, Duration::from_secs(10 * 60))?,
-                |elapsed| {
-                    let percent = 82_u64.saturating_add((elapsed / 40).min(16));
-                    progress(
-                        "Generating the world and waiting for the modpack",
-                        u8::try_from(percent).unwrap_or(98),
-                    );
-                },
+                |elapsed| report_startup(&progress, "Container running", 85, elapsed),
             )?;
+            progress("Minecraft responded · applying the restart policy", 97);
             self.finalize_container_restart_policy(&manifest)?;
             self.ensure_console_archiver(&manifest)?;
             progress("Online", 100);
@@ -629,10 +677,10 @@ impl NativeManager {
     fn create_curseforge_modpack<F>(
         &self,
         request: &MinecraftModpackCreateSpec,
-        mut progress: F,
+        progress: F,
     ) -> Result<Value, String>
     where
-        F: FnMut(&str, u8),
+        F: Fn(&str, u8) + Sync,
     {
         let project_id = request.project_id.trim();
         let file_id = request.version_id.trim();
@@ -735,14 +783,23 @@ impl NativeManager {
                 .saturating_add(DISK_HEADROOM_BYTES);
             ensure_disk_space(&self.instance_root, compressed_install_bytes)?;
             let url = self.resolve_curseforge_download_url(project_id, &file)?;
-            progress("Downloading the CurseForge pack zip", 16);
             require_forgecdn_host(&url)?;
-            self.curl_no_redirect(
-                &url,
+            download_with_progress(
                 &archive_path,
-                MAX_SERVER_JAR_BYTES,
-                remaining_download_seconds(deadline)?,
+                file_size,
+                "Downloading the CurseForge pack",
+                (16, 22),
+                &progress,
+                || {
+                    self.curl_no_redirect(
+                        &url,
+                        &archive_path,
+                        MAX_SERVER_JAR_BYTES,
+                        remaining_download_seconds(deadline)?,
+                    )
+                },
             )?;
+            progress("Verifying the CurseForge archive", 23);
             self.verify_curseforge_download(&archive_path, &file, file_size, "pack archive")?;
             progress("Reading the CurseForge manifest", 24);
             let pack = read_curseforge_manifest(&archive_path)?;
@@ -759,13 +816,22 @@ impl NativeManager {
                 let server_pack_url =
                     self.resolve_curseforge_download_url(project_id, &server_pack_meta)?;
                 require_forgecdn_host(&server_pack_url)?;
-                progress("Downloading the publisher's CurseForge server pack", 28);
-                self.curl_no_redirect(
-                    &server_pack_url,
+                download_with_progress(
                     &server_pack_path,
-                    MAX_CURSEFORGE_SERVER_PACK_BYTES,
-                    remaining_download_seconds(deadline)?,
+                    server_pack_size,
+                    "Downloading the CurseForge server pack",
+                    (28, 40),
+                    &progress,
+                    || {
+                        self.curl_no_redirect(
+                            &server_pack_url,
+                            &server_pack_path,
+                            MAX_CURSEFORGE_SERVER_PACK_BYTES,
+                            remaining_download_seconds(deadline)?,
+                        )
+                    },
                 )?;
+                progress("Verifying the publisher’s server pack", 41);
                 self.verify_curseforge_download(
                     &server_pack_path,
                     &server_pack_meta,
@@ -912,14 +978,9 @@ impl NativeManager {
             self.wait_for_minecraft(
                 &manifest,
                 remaining_duration(deadline, Duration::from_secs(20 * 60))?,
-                |elapsed| {
-                    let percent = 82_u64.saturating_add((elapsed / 40).min(16));
-                    progress(
-                        "Generating the world and waiting for the modpack",
-                        u8::try_from(percent).unwrap_or(98),
-                    );
-                },
+                |elapsed| report_startup(&progress, "Container running", 85, elapsed),
             )?;
+            progress("Minecraft responded · applying the restart policy", 97);
             self.finalize_container_restart_policy(&manifest)?;
             self.ensure_console_archiver(&manifest)?;
             progress("Online", 100);
@@ -972,7 +1033,9 @@ impl NativeManager {
     pub(super) fn update_minecraft_modpack(
         &self,
         manifest: &InstanceManifest,
+        progress: &JobProgress<'_>,
     ) -> Result<Value, String> {
+        progress("Checking for a compatible modpack release", 10);
         let installed = manifest
             .modpack
             .as_ref()
@@ -1011,7 +1074,9 @@ impl NativeManager {
             &candidate.version_id,
             &staging_path,
             deadline,
+            progress,
         )?;
+        progress("Checking the installed modpack inventory", 48);
 
         let old_lock = match read_modpack_lock(&data_path) {
             Ok(lock) => lock,
@@ -1038,6 +1103,9 @@ impl NativeManager {
                         &installed.version_id,
                         &bootstrap_path,
                         deadline,
+                        &|stage, _| {
+                            progress(&format!("Rebuilding original inventory · {stage}"), 49)
+                        },
                     )
                     .map(|prepared| prepared.lock);
                 let lock = rebuilt.map_err(|error| {
@@ -1063,18 +1131,39 @@ impl NativeManager {
         // the new runtime is healthy or recovery has completed.
         let _catalog = self.begin_catalog_operation(&manifest.id, "a modpack update")?;
         let was_running = self.runtime_running_checked(manifest)?;
+        progress(
+            if was_running {
+                "Saving the world and stopping Minecraft"
+            } else {
+                "Confirming the server is stopped"
+            },
+            50,
+        );
         self.stop_runtime_for_files(manifest)?;
         let before_activation = (|| {
+            progress("Checking staged files and looking for local changes", 55);
             let preserved =
                 preflight_modpack_activation(&data_path, &staging_path, &old_lock, &prepared.lock)?;
             let safety_backup = self
-                .archive_data(manifest)
+                .capture_archive_reporting(manifest, false, Some((progress, 60)))
+                .and_then(|capture| {
+                    progress("Verifying the safety backup before replacing files", 66);
+                    capture.verify_and_publish(manifest)
+                })
                 .map_err(|e| format!("the modpack safety backup failed: {e}"))?;
+            progress(
+                "Safety backup verified · checking the stopped container",
+                69,
+            );
             self.remove_stopped_pack_container(manifest, true)?;
             Ok::<_, String>((preserved, safety_backup))
         })();
         let (preserved, safety_backup) = before_activation.map_err(|error| {
             let restart = if was_running {
+                progress(
+                    "Recovery · checking the original server before restarting",
+                    96,
+                );
                 self.runtime_running_checked(manifest).and_then(|running| {
                     if !running
                         && self
@@ -1100,6 +1189,14 @@ impl NativeManager {
         self.stop_console_archiver(&manifest.id);
         let mut activation: Option<ModpackActivation> = None;
         let update_result = (|| {
+            progress(
+                &format!(
+                    "Applying the pack ({} files) · preserving {} local edits",
+                    prepared.lock.managed_files.len(),
+                    preserved.len()
+                ),
+                70,
+            );
             let activated = activate_modpack_files(
                 &self.instance_root,
                 &data_path,
@@ -1112,18 +1209,44 @@ impl NativeManager {
             write_manifest(&self.manifest_path(&manifest.id)?, &prepared.manifest)?;
             self.chown_instance(&data_path, prepared.manifest.run_uid)?;
             self.protect_instance_artifacts(&data_path, prepared.manifest.run_uid)?;
+            progress(
+                "Creating a validation container with automatic restarts off",
+                76,
+            );
             self.create_validation_container(&prepared.manifest, &data_path)?;
+            progress("Starting the updated modpack", 80);
             self.docker(["start", prepared.manifest.container_name.as_str()], 90)?;
-            self.wait_for_minecraft(&prepared.manifest, Duration::from_secs(20 * 60), |_| {})?;
+            self.wait_for_minecraft(
+                &prepared.manifest,
+                Duration::from_secs(20 * 60),
+                |elapsed| {
+                    report_startup(progress, "Startup check 1 of 2", 84, elapsed);
+                },
+            )?;
+            progress(
+                "First check passed · confirming Minecraft stays running",
+                90,
+            );
             std::thread::sleep(Duration::from_secs(3));
             let state = self.container_startup_state(&prepared.manifest.container_name)?;
             if !state.running || state.restarting || state.restart_count != 0 {
                 return Err("the updated server did not stay running after first boot".to_owned());
             }
-            self.wait_for_minecraft(&prepared.manifest, Duration::from_secs(30), |_| {})?;
+            progress(
+                "Startup check 2 of 2 · testing the game connection again",
+                93,
+            );
+            self.wait_for_minecraft(&prepared.manifest, Duration::from_secs(30), |elapsed| {
+                report_startup(progress, "Startup check 2 of 2", 93, elapsed);
+            })?;
             if !was_running {
+                progress(
+                    "Startup verified · returning the server to its stopped state",
+                    95,
+                );
                 self.stop_runtime_for_files(&prepared.manifest)?;
             }
+            progress("Startup verified · restoring the restart policy", 96);
             self.finalize_container_restart_policy(&prepared.manifest)?;
             Ok::<(), String>(())
         })();
@@ -1131,16 +1254,22 @@ impl NativeManager {
         if let Err(error) = update_result {
             // Even a partially completed activation can have changed the data.
             // Never launch the old loader against a partially migrated world.
+            progress("Recovery · stopping the failed update", 97);
             let recovery = (|| {
                 self.stop_runtime_for_files(&prepared.manifest)?;
                 self.remove_stopped_pack_container(&prepared.manifest, false)?;
+                progress("Recovery · restoring all files from the safety backup", 98);
                 let failed = self.restore_modpack_safety_backup(manifest, &data_path, &safety_backup)?;
                 write_manifest(&self.manifest_path(&manifest.id)?, manifest)?;
+                progress("Recovery · rebuilding the previous container", 99);
                 self.create_container(manifest, &data_path)?;
                 Ok::<_, String>(failed)
             })().map_err(|recovery| format!(
                 "modpack update failed: {error}; recovery incomplete: {recovery}; keep safety backup {backup_id} and recovery files, check the server before starting it"
             ))?;
+            if was_running {
+                progress("Recovery · starting the previous modpack", 99);
+            }
             let restart = self.restart_if_previously_running(manifest, was_running);
             let archiver = self.ensure_console_archiver(manifest);
             return Err(format!(
@@ -1157,6 +1286,7 @@ impl NativeManager {
             ));
         }
 
+        progress("Removing temporary files and checking backup retention", 99);
         let cleanup_error = activation.and_then(|a| {
             remove_modpack_update_workspace(&self.instance_root, &a.rollback_root).err()
         });
@@ -1390,6 +1520,7 @@ impl NativeManager {
         version_id: &str,
         staging_path: &Path,
         deadline: Instant,
+        progress: &JobProgress<'_>,
     ) -> Result<PreparedModpackUpdate, String> {
         match installed.provider {
             helix_privd::ModpackProvider::Modrinth => self.prepare_modrinth_update(
@@ -1398,6 +1529,7 @@ impl NativeManager {
                 version_id,
                 staging_path,
                 deadline,
+                progress,
             ),
             helix_privd::ModpackProvider::Curseforge => self.prepare_curseforge_update(
                 manifest,
@@ -1405,6 +1537,7 @@ impl NativeManager {
                 version_id,
                 staging_path,
                 deadline,
+                progress,
             ),
         }
     }
@@ -1416,7 +1549,9 @@ impl NativeManager {
         version_id: &str,
         staging_path: &Path,
         deadline: Instant,
+        progress: &JobProgress<'_>,
     ) -> Result<PreparedModpackUpdate, String> {
+        progress("Resolving the Modrinth release", 12);
         validate_modrinth_id(&installed.project_id, "project")?;
         validate_modrinth_id(version_id, "version")?;
         let resolved = self.resolve_modpack_version(&installed.project_id, version_id)?;
@@ -1430,12 +1565,22 @@ impl NativeManager {
                 .saturating_add(DISK_HEADROOM_BYTES),
         )?;
         require_exact_https_host(&resolved.file_url, MODRINTH_CDN_HOST)?;
-        self.curl_no_redirect(
-            &resolved.file_url,
+        download_with_progress(
             &archive_path,
-            limits.maximum_archive_bytes,
-            remaining_download_seconds(deadline)?,
+            resolved.file_size,
+            "Downloading the Modrinth pack",
+            (14, 19),
+            progress,
+            || {
+                self.curl_no_redirect(
+                    &resolved.file_url,
+                    &archive_path,
+                    limits.maximum_archive_bytes,
+                    remaining_download_seconds(deadline)?,
+                )
+            },
         )?;
+        progress("Checking file hashes and loader compatibility", 20);
         let archive_metadata = fs::symlink_metadata(&archive_path)
             .map_err(|_| "the downloaded modpack archive is unavailable".to_owned())?;
         if !archive_metadata.file_type().is_file()
@@ -1463,8 +1608,17 @@ impl NativeManager {
                 .saturating_add(MAX_SERVER_JAR_BYTES)
                 .saturating_add(DISK_HEADROOM_BYTES),
         )?;
+        progress("Unpacking the Modrinth server overrides", 22);
         extract_overrides(&archive_path, staging_path, &plan, &limits, deadline)?;
-        for file in &plan.files {
+        let file_count = plan.files.len();
+        for (index, file) in plan.files.iter().enumerate() {
+            progress(
+                &format!(
+                    "Downloading and verifying file {} of {file_count}",
+                    index + 1
+                ),
+                transfer_milestone(index as u64, file_count as u64, 24, 37),
+            );
             ensure_before(deadline)?;
             let output = prepare_download_path(staging_path, &file.path, &limits)?;
             self.curl_no_redirect(
@@ -1475,17 +1629,21 @@ impl NativeManager {
             )?;
             verify_download(&output, file)?;
         }
+        progress("Resolving the compatible Minecraft loader", 38);
         let artifact = self.resolve_modpack_loader(
             &plan.minecraft_version,
             plan.loader,
             &plan.fabric_loader_version,
         )?;
+        progress("Downloading and checking the Minecraft runtime", 40);
         let artifact_sha256 =
             self.download_artifact(&artifact, &staging_path.join("server.jar"))?;
         fs::remove_file(&archive_path)
             .map_err(|_| "could not remove the verified Modrinth source archive".to_owned())?;
+        progress("Preparing the Java runtime image", 42);
         let runtime_image = self.resolve_runtime_image(artifact.java_version)?;
         let unix_args = if artifact.install_server {
+            progress("Running the loader installer in the staging folder", 44);
             self.run_loader_installer(&artifact, staging_path, manifest.run_uid, &runtime_image)?
         } else {
             None
@@ -1513,6 +1671,7 @@ impl NativeManager {
         updated.artifact_sha256 = artifact_sha256;
         updated.unix_args = unix_args;
         updated.modpack = Some(metadata.clone());
+        progress("Hashing staged files for the new inventory", 46);
         let lock = build_modpack_lock(staging_path, &metadata)?;
         write_modpack_lock(staging_path, &lock)?;
         Ok(PreparedModpackUpdate {
@@ -1529,7 +1688,9 @@ impl NativeManager {
         version_id: &str,
         staging_path: &Path,
         deadline: Instant,
+        progress: &JobProgress<'_>,
     ) -> Result<PreparedModpackUpdate, String> {
+        progress("Resolving the CurseForge release", 12);
         let project_id = installed.project_id.as_str();
         if project_id.is_empty()
             || version_id.is_empty()
@@ -1568,12 +1729,25 @@ impl NativeManager {
         )?;
         let url = self.resolve_curseforge_download_url(project_id, &file)?;
         require_forgecdn_host(&url)?;
-        self.curl_no_redirect(
-            &url,
+        download_with_progress(
             &archive_path,
-            MAX_SERVER_JAR_BYTES,
-            remaining_download_seconds(deadline)?,
+            file_size,
+            "Downloading the CurseForge pack",
+            (14, 19),
+            progress,
+            || {
+                self.curl_no_redirect(
+                    &url,
+                    &archive_path,
+                    MAX_SERVER_JAR_BYTES,
+                    remaining_download_seconds(deadline)?,
+                )
+            },
         )?;
+        progress(
+            "Checking the CurseForge archive and loader compatibility",
+            20,
+        );
         self.verify_curseforge_download(&archive_path, &file, file_size, "modpack archive")?;
         let pack = read_curseforge_manifest(&archive_path)?;
         require_compatible_modpack_line(installed, &pack.minecraft_version, &pack.loader)?;
@@ -1585,18 +1759,29 @@ impl NativeManager {
             let server_pack_path = staging_path.join(".helix-server-pack.zip");
             let server_pack_url = self.resolve_curseforge_download_url(project_id, &server_pack)?;
             require_forgecdn_host(&server_pack_url)?;
-            self.curl_no_redirect(
-                &server_pack_url,
+            download_with_progress(
                 &server_pack_path,
-                MAX_CURSEFORGE_SERVER_PACK_BYTES,
-                remaining_download_seconds(deadline)?,
+                server_pack_size,
+                "Downloading the CurseForge server pack",
+                (22, 31),
+                progress,
+                || {
+                    self.curl_no_redirect(
+                        &server_pack_url,
+                        &server_pack_path,
+                        MAX_CURSEFORGE_SERVER_PACK_BYTES,
+                        remaining_download_seconds(deadline)?,
+                    )
+                },
             )?;
+            progress("Verifying the publisher’s server pack", 32);
             self.verify_curseforge_download(
                 &server_pack_path,
                 &server_pack,
                 server_pack_size,
                 "server pack archive",
             )?;
+            progress("Inspecting the server pack for unsafe files", 34);
             let extraction =
                 inspect_curseforge_server_pack(&server_pack_path, staging_path, deadline)?;
             ensure_disk_space(
@@ -1606,26 +1791,35 @@ impl NativeManager {
                     .saturating_add(MAX_SERVER_JAR_BYTES)
                     .saturating_add(DISK_HEADROOM_BYTES),
             )?;
+            progress(
+                &format!("Unpacking {} server files", extraction.entries.len()),
+                36,
+            );
             extract_curseforge_server_pack(&server_pack_path, staging_path, &extraction, deadline)?;
             // A legacy inventory must describe the original, unfiltered release.
             if version_id != installed.version_id {
+                progress("Checking for incompatible client mods", 37);
                 excluded_client_only_files =
                     exclude_client_mods(staging_path, &extraction, deadline)?;
             }
             fs::remove_file(&server_pack_path)
                 .map_err(|_| "could not remove the verified CurseForge server pack".to_owned())?;
         }
+        progress("Resolving the compatible Minecraft loader", 38);
         let artifact = self.resolve_modpack_loader(
             &pack.minecraft_version,
             &pack.loader,
             &pack.loader_version,
         )?;
+        progress("Downloading and checking the Minecraft runtime", 40);
         let artifact_sha256 =
             self.download_artifact(&artifact, &staging_path.join("server.jar"))?;
         fs::remove_file(&archive_path)
             .map_err(|_| "could not remove the verified CurseForge source archive".to_owned())?;
+        progress("Preparing the Java runtime image", 42);
         let runtime_image = self.resolve_runtime_image(artifact.java_version)?;
         let unix_args = if artifact.install_server {
+            progress("Running the loader installer in the staging folder", 44);
             self.run_loader_installer(&artifact, staging_path, manifest.run_uid, &runtime_image)?
         } else {
             None
@@ -1663,6 +1857,7 @@ impl NativeManager {
         updated.artifact_sha256 = artifact_sha256;
         updated.unix_args = unix_args;
         updated.modpack = Some(metadata.clone());
+        progress("Hashing staged files for the new inventory", 46);
         let lock = build_modpack_lock(staging_path, &metadata)?;
         write_modpack_lock(staging_path, &lock)?;
         Ok(PreparedModpackUpdate {
@@ -3476,6 +3671,47 @@ mod tests {
             loader: "neoforge".to_owned(),
             loader_version: "21.1.249".to_owned(),
         }
+    }
+
+    #[test]
+    fn transfer_reports_are_bounded_and_startup_never_guesses_completion() {
+        assert_eq!(transfer_milestone(0, 0, 22, 32), 22);
+        assert_eq!(transfer_milestone(15, 30, 22, 32), 27);
+        assert_eq!(transfer_milestone(31, 30, 22, 32), 32);
+        let events = std::sync::Mutex::new(Vec::new());
+        let progress =
+            |stage: &str, percent| events.lock().unwrap().push((stage.to_owned(), percent));
+        report_startup(&progress, "First check", 84, 0);
+        report_startup(&progress, "First check", 84, 1170);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                (
+                    "First check · waiting for Minecraft (0m 00s)".to_owned(),
+                    84
+                ),
+                (
+                    "First check · waiting for Minecraft (19m 30s)".to_owned(),
+                    84
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_download_reports_no_unearned_verification_progress() {
+        let temporary = tempfile::tempdir().unwrap();
+        let events = std::sync::Mutex::new(Vec::new());
+        let result = download_with_progress(
+            &temporary.path().join("pack.zip"),
+            100,
+            "Downloading",
+            (22, 31),
+            &|stage, percent| events.lock().unwrap().push((stage.to_owned(), percent)),
+            || Err("network failure".to_owned()),
+        );
+        assert_eq!(result.unwrap_err(), "network failure");
+        assert_eq!(*events.lock().unwrap(), [("Downloading".to_owned(), 22)]);
     }
 
     #[test]

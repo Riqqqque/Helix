@@ -540,19 +540,27 @@ for a newer stable release on the same Minecraft version and loader. If there is
 one, the banner offers **Back up and update**. Helix never updates a pack on its
 own.
 
-1. Helix downloads and verifies the new release in a separate folder. It
-   checks the target server’s identity and stops the game if it is running.
-2. Helix takes a full safety backup before replacing pack files. It preserves
-   worlds, player data, `server.properties`, allowlists, operator lists,
-   icons and locally edited configuration. If you replaced a managed mod or
-   loader JAR yourself, the update stops and reports the conflict.
-3. Helix protects the safety backup while it starts the updated server and
-   waits up to 20 minutes for readiness. It checks that the game stays running
-   and answers a second status request. After both checks pass, a server
-   that was stopped before the update returns to that state.
+The dialog highlights the current step. The percentage tracks these steps,
+so a large download or a slow game startup can take much longer than the
+other steps.
 
-If startup fails, Helix attempts to restore the full backup and the previous
-running state. Read the job result in the **bell menu**. If it reports
+| Step | What Helix does |
+| --- | --- |
+| Prepare | Downloads and verifies the release in a separate folder and prepares the loader. |
+| Check | Confirms the server’s identity, stops the game if needed and checks local files. If you replaced a managed mod or loader JAR yourself, Helix stops the update and reports the conflict. |
+| Backup | Creates and verifies a full safety backup before replacing any pack files. |
+| Apply | Replaces pack files while keeping worlds, player data, `server.properties`, allowlists, operator lists, icons and locally edited configuration. |
+| Startup | Protects the safety backup while it waits up to 20 minutes for the game to answer. Checks that the game stays running and answers a second status request. |
+| Finish | Restores the restart policy and applies backup retention rules. A server that was stopped before the update stays stopped. |
+
+During a long step, compare **Last progress** with **Last reply**. A recent
+reply confirms the dashboard can still reach Helix. If the dialog shows
+**Checks paused**, select **Resume status check** to follow the same job.
+You can also check the result in the [bell menu](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#the-bell-menu)
+before retrying.
+
+If startup fails, the dialog shows **Recovery** while Helix attempts to
+restore the full backup and the previous running state. If the result reports
 incomplete recovery, keep the safety backup and recovery files. Check the
 reported error before starting the server or retrying the update.
 

@@ -94,7 +94,7 @@ export function useJobPolling({
         setPaused(decision.paused);
         const message = requestError instanceof Error ? requestError.message : 'Helix could not check the job status.';
         setError(decision.paused
-          ? `${message} The operation is still running in the background; resume the status check or close this dialog safely.`
+          ? `${message} Helix cannot confirm the result. Resume the status check or check Notifications before trying the action again.`
           : `${message} Retrying the status check automatically…`);
       });
     }, delayMs);

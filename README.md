@@ -41,7 +41,15 @@
 | Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-## What’s new in 1.16.0
+## What’s new in 1.16.1
+
+Follow a [modpack update](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#updating-a-modpack)
+from download through backup and startup checks. See how long the job has
+run, when progress last changed and when Helix last replied. After the
+notification disappears, open the [bell menu](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#the-bell-menu)
+to check the job or read its result.
+
+### Backup and recovery in 1.16.0
 
 [Modpack updates](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#updating-a-modpack)
 keep the safety backup protected while Helix checks startup. Helix also
