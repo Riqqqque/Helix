@@ -652,7 +652,7 @@ export async function requestJson<T>(
   options: JsonRequestOptions = {},
 ): Promise<T> {
   const mutation = (options.method ?? 'GET') !== 'GET';
-  if (mutation) beginMutationRequest();
+  const journal = mutation ? beginMutationRequest() : null;
   const controller = new AbortController();
   const { signal } = options;
   const cancelRequest = (): void => controller.abort(signal?.reason);
@@ -691,11 +691,11 @@ export async function requestJson<T>(
 
     try {
       const dispatchCaptured = mutation
-        ? rememberOperationDispatch(path, payload)
+        ? rememberOperationDispatch(path, payload, journal)
         : false;
       const parsed = parser(payload);
       if (mutation && !dispatchCaptured) {
-        rememberOperationDispatch(path, parsed);
+        rememberOperationDispatch(path, parsed, journal);
       }
       return parsed;
     } catch (error) {

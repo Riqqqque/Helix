@@ -1,7 +1,7 @@
 import render from 'preact-render-to-string';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedServer } from './control-api';
-import { HomePage, type HomePageProps } from './home';
+import { HomePage, type HomePageProps, WidgetSettings } from './home';
 import { defaultHomeWidgets } from './home-layout';
 
 function homeProps(): HomePageProps {
@@ -37,6 +37,22 @@ function sampleGame(): ManagedServer {
 
 describe('Home', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('keeps the actions and address editor for a single-column shortcut outside the tile', () => {
+    const rect = { x: 0, y: 0, w: 1, h: 2 };
+    const shortcut = { ...defaultHomeWidgets[0]!, kind: 'shortcut' as const, title: 'Library', layout: rect, url: 'https://example.org/' };
+    const change = vi.fn();
+    const html = render(<WidgetSettings widget={shortcut} rect={rect} otherHomes={[]} onChange={change}
+      onResize={vi.fn()} onCopyToHome={vi.fn()} onCopy={vi.fn()} onRemove={vi.fn()} onClose={vi.fn()} />);
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('Library settings');
+    expect(html).toContain('Copy widget');
+    expect(html).toContain('Remove widget');
+    expect(html).toContain('Web address');
+    expect(html).toContain('https://example.org/');
+    expect(html).toContain('1 of 12 columns');
+    expect(change).not.toHaveBeenCalled();
+  });
 
   it('reports host readings, ignores bind mounts and withholds unverified player counts', () => {
     const props = homeProps();

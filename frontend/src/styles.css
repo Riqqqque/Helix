@@ -4196,6 +4196,7 @@ textarea:focus {
     monospace;
 }
 .console-command input {
+  min-width: 0;
   width: 100%;
   height: 36px;
   padding: 0 10px;
@@ -4223,7 +4224,7 @@ textarea:focus {
 .console-history-toolbar > div > span {
   overflow: hidden;
   color: var(--quiet);
-  font-size: 8px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4231,18 +4232,49 @@ textarea:focus {
   display: flex;
   align-items: center;
   gap: 7px;
+  cursor: pointer;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   white-space: nowrap;
 }
-.console-history-toolbar input {
-  width: 14px;
-  height: 14px;
-  accent-color: var(--accent);
+/* Size history from the room left by the actual header, notices and command row. */
+.page--server-detail:has(.server-console) {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - 72px);
+  padding-bottom: 16px;
+}
+.page--server-detail:has(.server-console) .back-link {
+  align-self: flex-start;
+}
+.server-tab-content:has(> .server-console),
+.server-console {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
+}
+.server-console {
+  overflow: clip;
+  border-radius: 14px;
 }
 .console-screen--history {
-  min-height: 460px;
+  flex: 1 0 auto;
+  height: 0;
+  min-height: 150px;
+  max-height: none;
   padding: 7px 15px;
+}
+@media (max-width: 900px) {
+  .page--server-detail:has(.server-console) {
+    --console-bottom: calc(64px + env(safe-area-inset-bottom));
+    min-height: calc(100dvh - 58px - var(--console-bottom));
+    padding-block: 12px;
+  }
+  .page--server-detail:has(.server-console) .server-detail-head {
+    padding: 12px;
+    gap: 12px;
+  }
 }
 .console-screen--history > div {
   min-height: 25px;
@@ -4258,6 +4290,9 @@ textarea:focus {
   color: #66717e;
   font-size: 9px;
   white-space: nowrap;
+}
+.console-output-line pre:only-child {
+  grid-column: 1 / -1;
 }
 .console-output-line pre {
   min-width: 0;
@@ -5030,8 +5065,7 @@ textarea:focus {
   color: var(--muted);
   font-size: 8px;
 }
-.home-template-panel__head > button,
-.home-widget-settings__head > button {
+.home-template-panel__head > button {
   width: 28px;
   height: 28px;
   display: grid;
@@ -5316,10 +5350,6 @@ textarea:focus {
   pointer-events: none;
 }
 .home-widget__toolbar {
-  position: absolute;
-  top: 9px;
-  right: 9px;
-  z-index: 3;
   display: flex;
   gap: 4px;
   padding: 3px;
@@ -5327,13 +5357,6 @@ textarea:focus {
   border-radius: 7px;
   background: color-mix(in srgb, var(--surface-raised) 94%, transparent);
   box-shadow: 0 4px 14px rgb(0 0 0 / 22%);
-  opacity: 0.55;
-  transition: opacity 120ms ease;
-}
-.home-widget:hover .home-widget__toolbar,
-.home-widget.is-selected .home-widget__toolbar,
-.home-widget__toolbar:focus-within {
-  opacity: 1;
 }
 .home-widget__toolbar button {
   width: 26px;
@@ -5514,15 +5537,6 @@ textarea:focus {
 .home-widget__drag:active {
   cursor: grabbing !important;
 }
-.home-widget-settings {
-  display: grid;
-  gap: 12px;
-  margin-bottom: 16px;
-  padding: 14px 16px;
-  border: 1px solid color-mix(in srgb, var(--home-accent, var(--accent)) 35%, var(--line));
-  border-radius: 8px;
-  background: var(--surface);
-}
 .home-widget-settings__grid > label.home-widget-settings__title {
   grid-column: 1 / -1;
 }
@@ -5531,14 +5545,6 @@ textarea:focus {
   height: 31px;
   padding: 0 8px;
   font-size: 10px;
-}
-.home-widget-settings__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.home-widget-settings__head strong {
-  font-size: 9px;
 }
 .home-widget-settings__grid {
   display: grid;
@@ -7605,9 +7611,9 @@ textarea:focus {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 220;
+  z-index: 20;
   width: min(360px, calc(100vw - 32px));
-  max-height: min(480px, calc(100vh - 40px));
+  max-height: min(480px, calc(100dvh - 100px));
   overflow: auto;
   padding: 12px;
   border: 1px solid var(--line-strong);
@@ -7615,6 +7621,18 @@ textarea:focus {
   background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
   box-shadow: 0 18px 48px rgb(0 0 0 / 34%);
   backdrop-filter: blur(14px);
+}
+
+#app:has([aria-modal="true"], dialog[open], .topbar .notifications-menu, .topbar .pop-menu, .dashboard-shell.is-home-focus) .operation-continuity {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .operation-continuity {
+    right: 16px;
+    bottom: calc(76px + env(safe-area-inset-bottom));
+    max-height: min(360px, calc(100dvh - 150px - env(safe-area-inset-bottom)));
+  }
 }
 
 .operation-continuity__head,
@@ -7651,6 +7669,7 @@ textarea:focus {
   flex: 1;
   gap: 4px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .operation-continuity__item span,
@@ -8203,22 +8222,28 @@ textarea:focus {
     gap: 5px;
   }
   .console-command {
-    grid-template-columns: auto 1fr;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px;
+    padding-inline: 9px;
   }
-  .console-command .button {
-    grid-column: 1 / -1;
-  }
-  .console-command {
-    height: auto;
+  .console-command input { font-size: 16px; }
+  .server-console .tool-head { min-height: 0; padding: 9px 12px; }
+  .server-console .tool-head p,
+  .server-console > div.console-retention-note { display: none; }
+  .console-screen--history { min-height: 110px; }
+  .page--server-detail:has(.server-console) .server-detail-actions .button {
+    flex: 1 0 40%;
+    padding-inline: 6px;
   }
   .console-history-toolbar {
-    align-items: stretch;
-    flex-direction: column;
+    flex-wrap: wrap;
+    gap: 10px;
   }
   .console-history-toolbar > div {
-    align-items: flex-start;
-    flex-direction: column;
+    width: 100%;
+    flex-wrap: wrap;
   }
+  .console-history-toolbar > div > span { display: none; }
   .console-output-line {
     grid-template-columns: 1fr;
     gap: 2px;
@@ -8350,10 +8375,6 @@ textarea:focus {
   .home-template-delete .button {
     flex: 1;
     justify-content: center;
-  }
-  .home-grid.is-editing .home-widget > header {
-    align-items: flex-start;
-    flex-direction: column;
   }
   .home-widget__controls {
     width: 100%;

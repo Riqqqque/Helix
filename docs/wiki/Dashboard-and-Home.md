@@ -11,7 +11,7 @@ Settings page. Game servers have their own guide in
 | --- | --- |
 | Sidebar | The page list, an **Arrange** button, **Settings** pinned at the bottom, a connection dot, and a **Help** link to this wiki. |
 | Top bar | Host name and current page, [Quick switch](#quick-switch), the time of the last update, the bell menu, a refresh button, the theme menu, and your account menu with **Sign out**. |
-| Background activity | A tray that lists running jobs (installs, backups, updates) with their stage and progress. It is safe to reload; Helix reattaches to the same jobs. Finished jobs can be dismissed. |
+| Background activity | Notifications in the lower right disappear automatically. Open the [bell menu](#the-bell-menu) to check running jobs. |
 
 Each page has its own address after `#`, for example `#storage` or
 `#servers`. An empty fragment opens Home, so a bookmarked dashboard lands on
@@ -29,9 +29,23 @@ also removes game servers from the list. The keyboard shortcut is inactive
 in form fields and dialogs, on the Terminal page and in Home’s full-screen
 view.
 
+While you switch between game servers, each keeps its own unsent console
+command and unsaved Minecraft settings in memory. Save your changes before
+leaving Servers or reloading the page.
+
 ### The bell menu
 
-The bell lists notices, such as a mount over 90% full. **Open** goes to the
+Select the bell to check progress or review results for installs, backups
+and updates. The browser keeps up to 24 recent jobs for your account for
+up to seven days. You can dismiss finished jobs.
+
+A notification appears in the lower right for eight seconds when a job
+starts. Progress updates leave that timer alone. When the job finishes,
+a new notification lasts eight seconds for success or twelve for failure.
+Closing the notification leaves the job running. If you reload the page,
+Helix reconnects to running jobs.
+
+The bell also lists notices, such as a mount over 90% full. **Open** goes to the
 related page. Closing a notice hides it in this browser only. Other browsers
 and other people still see it. **Settings → Helix data → Dismissed notices →
 Show them again** brings hidden notices back.

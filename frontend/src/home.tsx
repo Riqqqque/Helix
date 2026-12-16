@@ -168,7 +168,6 @@ function CopyGlyph({ size = 14 }: { size?: number }) {
   );
 }
 
-/** Floating edit toolbar. It overlays the tile so editing never changes a tile's size. */
 function WidgetToolbar({
   widget,
   onSettings,
@@ -187,7 +186,7 @@ function WidgetToolbar({
   canDrag: boolean;
 }) {
   return (
-    <div class="home-widget__toolbar" aria-label={`Arrange ${widget.title}`}>
+    <div class="home-widget__toolbar" role="group" aria-label={`Arrange ${widget.title}`}>
       {canDrag && (
         <button class="home-widget__grip" type="button" onPointerDown={onGrab} title="Drag to move" aria-label={`Move ${widget.title}. Select it and use arrow keys to move, Shift and arrows to resize.`}>
           <Icon name="menu" size={14} />
@@ -196,14 +195,10 @@ function WidgetToolbar({
       <button type="button" class={copied ? 'is-copied' : undefined} onClick={onCopy} aria-label={copied ? 'Copied' : `Copy ${widget.title}`} title={copied ? 'Copied' : 'Copy widget'}>
         {copied ? <Icon name="check" size={14} /> : <CopyGlyph size={14} />}
       </button>
-      <button type="button" onClick={onSettings} aria-label={`Open ${widget.title} settings`} title="Widget settings">
+      <button type="button" onClick={onSettings} aria-haspopup="dialog" aria-label={`Open ${widget.title} settings`} title={`${widget.title} settings`}>
         <Icon name="settings" size={14} />
       </button>
-      <button class="is-danger" type="button" onClick={() => {
-        if (widget.kind === 'note' && !window.confirm(`Delete “${widget.title}” and all its note pages from this Home?`)) return;
-        if (widget.kind === 'shortcut' && !window.confirm(`Remove the “${widget.title}” shortcut from this Home?`)) return;
-        onRemove();
-      }} aria-label={`Remove ${widget.title}`} title="Remove widget">
+      <button class="is-danger" type="button" onClick={onRemove} aria-label={`Remove ${widget.title}`} title="Remove widget">
         <Icon name="trash" size={14} />
       </button>
     </div>
@@ -488,7 +483,12 @@ function NoteWidget({ widget, editing, onChange }: {
         {configuration.pages.map((page) => <button key={page.id} class={page.id === activePage.id ? 'is-active' : ''} type="button" role="tab" aria-selected={page.id === activePage.id} onClick={() => save({ ...configuration, activePageId: page.id })}>{page.title}</button>)}
         {editing && <button type="button" disabled={configuration.pages.length >= 8} onClick={addPage} title="Add note page"><Icon name="plus" size={13} /></button>}
       </div>
-      {editing && <div class="home-note-page-settings"><label><span>Page name</span><NameInput key={activePage.id} value={activePage.title} onName={(title) => updatePage({ title })} /></label><button class="button button--danger-quiet" type="button" disabled={configuration.pages.length <= 1} onClick={removePage}><Icon name="trash" size={13} />Remove page</button></div>}
+      {editing && <div class="home-note-page-settings">
+        <label><span>Page name</span><NameInput key={activePage.id} value={activePage.title} onName={(title) => updatePage({ title })} /></label>
+        <button class="button button--danger-quiet" type="button" aria-label="Remove page" title="Remove page" disabled={configuration.pages.length <= 1} onClick={removePage}>
+          <Icon name="trash" size={13} /><span>Remove page</span>
+        </button>
+      </div>}
       {error !== null && <small role="alert">{error}</small>}
       {canEditContent
         ? <textarea class="home-note-editor" aria-label={activePage.title} value={activePage.content} placeholder="Write a note…" onInput={(event) => {
@@ -661,18 +661,8 @@ function WidgetBody({ widget, editing, onChange, data, csrfToken, canManageDocke
     return <GlobeHomeWidget widget={widget} editing={editing} onChange={onChange} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />;
   }
 
+  if (editing) return <ShortcutEditor widget={widget} onChange={onChange} />;
   const href = normalizeShortcutUrl(widget.url);
-  if (editing) {
-    return (
-      <div class="home-shortcut-editor">
-        <label><span>Web address</span><input value={widget.url} maxLength={2_048} placeholder="https://example.com" inputMode="url" onInput={(event) => {
-          const url = event.currentTarget.value;
-          onChange({ url, icon: shortcutIconUrl({ name: widget.title, url, icon: widget.icon }) ?? '' });
-        }} /></label>
-        {widget.url.trim().length > 0 && href.length === 0 && <small role="alert">Use a complete http:// or https:// address.</small>}
-      </div>
-    );
-  }
   if (href.length === 0) {
     return <div class="home-widget__empty">Turn on edit mode to add this shortcut’s address.</div>;
   }
@@ -687,6 +677,18 @@ function WidgetBody({ widget, editing, onChange, data, csrfToken, canManageDocke
 }
 
 type ShortcutDetails = Pick<HomeWidget, 'title' | 'url' | 'icon'>;
+
+function ShortcutEditor({ widget, onChange }: { widget: HomeWidget; onChange: (patch: Partial<HomeWidget>) => void }) {
+  return (
+    <div class="home-shortcut-editor">
+      <label><span>Web address</span><input value={widget.url} maxLength={2_048} placeholder="https://example.com" inputMode="url" onInput={(event) => {
+        const url = event.currentTarget.value;
+        onChange({ url, icon: shortcutIconUrl({ name: widget.title, url, icon: widget.icon }) ?? '' });
+      }} /></label>
+      {widget.url.trim().length > 0 && !normalizeShortcutUrl(widget.url) && <small role="alert">Use a complete http:// or https:// address.</small>}
+    </div>
+  );
+}
 
 function AddShortcutDialog({ onAdd, onClose }: { onAdd: (shortcut: ShortcutDetails) => void; onClose: () => void }) {
   const [name, setName] = useState('');
@@ -712,13 +714,15 @@ function AddShortcutDialog({ onAdd, onClose }: { onAdd: (shortcut: ShortcutDetai
   );
 }
 
-function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, onCopyToHome, onClose }: {
+export function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, onCopyToHome, onCopy, onRemove, onClose }: {
   widget: HomeWidget;
   rect: GridRect;
   otherHomes: HomeTemplate[];
   onChange: (patch: Partial<HomeWidget>) => void;
   onResize: (span: { w: number; h: number }) => void;
   onCopyToHome: (homeId: string) => void;
+  onCopy: () => void;
+  onRemove: () => void;
   onClose: () => void;
 }) {
   const note = widget.kind === 'note' ? parseNoteWidgetConfiguration(widget.content) : null;
@@ -726,8 +730,7 @@ function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, onCopyTo
   const min = minimumSpan(widget.kind);
   const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
   return (
-    <section class="home-widget-settings" aria-label={`${widget.title} settings`}>
-      <div class="home-widget-settings__head"><strong>{widget.title} settings</strong><button type="button" onClick={onClose} aria-label="Close widget settings"><Icon name="close" size={14} /></button></div>
+    <Dialog wide title={`${widget.title || widget.kind} settings`} onClose={onClose}>
       <div class="home-widget-settings__grid">
         <label class="home-widget-settings__title"><span>Title</span><input value={widget.title} maxLength={80} onInput={(event) => onChange({ title: event.currentTarget.value })} onBlur={(event) => { if (event.currentTarget.value.trim().length === 0) onChange({ title: widget.kind }); }} /></label>
         <label>
@@ -753,6 +756,7 @@ function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, onCopyTo
           </label>
         )}
       </div>
+      {widget.kind === 'shortcut' && <ShortcutEditor widget={widget} onChange={onChange} />}
       {note !== null && <label class="home-widget-toggle"><input class="toggle-input" type="checkbox" checked={note.editableOutsideLayout} onChange={(event) => {
         const content = serializeNoteWidgetConfiguration({ ...note, editableOutsideLayout: event.currentTarget.checked });
         setNoteError(content === null);
@@ -769,7 +773,12 @@ function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, onCopyTo
           </label>
         );
       })()}
-    </section>
+      <div class="dialog-actions">
+        <button class="button button--danger-quiet" type="button" onClick={onRemove}>Remove widget</button>
+        <button class="button button--quiet" type="button" onClick={onCopy}>Copy widget</button>
+        <button class="button button--primary" type="button" onClick={onClose}>Done</button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -913,16 +922,22 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
   const [homarrWidgets, setHomarrWidgets] = useState<HomarrWidgetCandidate[]>([]);
   const [homarrSelected, setHomarrSelected] = useState<string[]>([]);
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
-  const [layoutNotice, setLayoutNotice] = useState<string | null>(null);
+  const [layoutNotice, setLayoutNotice] = useState<{ message: string; warning: boolean } | null>(null);
+  const showLayoutNotice = (message: string, warning = false): void => setLayoutNotice({ message, warning });
+  const pasteRequest = useRef(0);
   const copyFlash = useCopyFlash();
   const [copiedSource, setCopiedSource] = useState<string | null>(null);
   const activeTemplate = templates.find((template) => template.id === activeHomeId) ?? templates[0]!;
   const isCurrent = useCurrentHome(templates, activeHomeId);
   const widgets = activeTemplate.widgets;
   const expandedNote = expandedNoteId === null ? undefined : widgets.find((widget) => widget.id === expandedNoteId && widget.kind === 'note');
-  useEffect(() => {
+  useLayoutEffect(() => {
     setExpandedNoteId(null);
     setAddingShortcut(false);
+    setLayoutNotice(null);
+    setSettingsWidgetId(null);
+    setSelectedWidgetId(null);
+    return () => { pasteRequest.current++; };
   }, [activeTemplate.id]);
   const existingShortcutUrls = useMemo(() => homeShortcutUrls(widgets), [widgets]);
   const otherHomes = templates.filter((template) => template.id !== activeTemplate.id);
@@ -937,9 +952,17 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
   const updateWidget = (id: string, patch: Partial<HomeWidget>): void => {
     changeWidgets((current) => current.map((widget) => widget.id === id ? { ...widget, ...patch } : widget));
   };
+  const removeWidget = (widget: HomeWidget): void => {
+    if (widget.kind === 'note' && !window.confirm(`Delete “${widget.title}” and all its note pages from this Home?`)) return;
+    if (widget.kind === 'shortcut' && !window.confirm(`Remove the “${widget.title}” shortcut from this Home?`)) return;
+    setSettingsWidgetId(null);
+    setSelectedWidgetId(null);
+    setLayoutNotice(null);
+    changeWidgets((current) => current.filter((candidate) => candidate.id !== widget.id));
+  };
   const canAddWidget = (): boolean => {
     if (widgets.length >= MAX_WIDGETS_PER_HOME || remainingWidgetSlots(templates) <= 0) {
-      setLayoutNotice(`Widget limit reached. Each Home holds ${MAX_WIDGETS_PER_HOME} widgets, with ${MAX_TOTAL_WIDGETS} across all Homes.`);
+      showLayoutNotice(`Widget limit reached. Each Home holds ${MAX_WIDGETS_PER_HOME} widgets, with ${MAX_TOTAL_WIDGETS} across all Homes.`, true);
       setAdding(false);
       return false;
     }
@@ -1050,7 +1073,7 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
       }
       if (dragRef.current !== null || selectedWidgetId === null || stacked) return;
       const target = event.target;
-      if (target instanceof HTMLElement && /^(?:INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
+      if (target instanceof Element && target.closest('input, textarea, select, [role="dialog"]')) return;
       const step: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
       const delta = step[event.key];
       const rect = layout.find((item) => item.id === selectedWidgetId);
@@ -1084,14 +1107,14 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
     rememberClipboard(copied);
     copyFlash.show('copied');
     setCopiedSource(source === 'all' || copied.length !== 1 ? 'all' : copied[0]!.id);
-    setLayoutNotice(copied.length === 1
+    showLayoutNotice(copied.length === 1
       ? `Copied ${copied[0]!.title}. Switch Homes and paste, or paste here.`
       : `Copied ${copied.length} widgets. Switch Homes and paste, or paste here.`);
   };
   const applyPaste = (incoming: HomeWidget[], homeId = activeTemplate.id): void => {
     const result = pasteHomeWidgets(templates, homeId, incoming, homeId === activeTemplate.id ? selectedWidgetId : null);
     if ('error' in result) {
-      setLayoutNotice(result.error);
+      showLayoutNotice(result.error, true);
       return;
     }
     onHomeChange(result.templates, activeTemplate.id);
@@ -1101,11 +1124,13 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
     }
     const destination = templates.find((template) => template.id === homeId)?.name ?? 'that Home';
     const label = result.pasted.length === 1 ? result.pasted[0]!.title : `${result.pasted.length} widgets`;
-    setLayoutNotice(result.pasted.length === incoming.length
+    const partial = result.pasted.length !== incoming.length;
+    showLayoutNotice(!partial
       ? `Pasted ${label} onto ${destination}.`
-      : `Pasted ${result.pasted.length} of ${incoming.length} onto ${destination}. That Home was full after that.`);
+      : `Pasted ${result.pasted.length} of ${incoming.length} onto ${destination}. That Home was full after that.`, partial);
   };
   const pasteFromClipboard = async (): Promise<void> => {
+    const request = ++pasteRequest.current;
     let incoming = readWidgetClipboard();
     try {
       const text = await navigator.clipboard.readText();
@@ -1114,12 +1139,13 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
     } catch {
       // Use the in-browser copy when the system clipboard is blocked.
     }
+    if (request !== pasteRequest.current) return;
     if (!isCurrent()) {
-      setLayoutNotice('Homes changed while reading the clipboard. Paste again.');
+      showLayoutNotice('Homes changed while reading the clipboard. Paste again.', true);
       return;
     }
     if (incoming.length === 0) {
-      setLayoutNotice('Copy a widget first.');
+      showLayoutNotice('Copy a widget first.', true);
       return;
     }
     applyPaste(incoming);
@@ -1129,7 +1155,7 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
     const onKey = (event: KeyboardEvent): void => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const target = event.target;
-      if (target instanceof HTMLElement && /^(?:INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
+      if (target instanceof Element && target.closest('input, textarea, select, [role="dialog"]')) return;
       if (event.key === 'c' || event.key === 'C') {
         if (window.getSelection()?.toString()) return;
         const widget = widgets.find((item) => item.id === selectedWidgetId);
@@ -1204,7 +1230,7 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
     setHomarrOpen(false);
     setAdding(false);
     setEditing(true);
-    setLayoutNotice(`Added ${result.added} shortcut${result.added === 1 ? '' : 's'} to ${activeTemplate.name}. Copy them onto another Home if you want a second copy.`);
+    showLayoutNotice(`Added ${result.added} shortcut${result.added === 1 ? '' : 's'} to ${activeTemplate.name}. Copy them onto another Home if you want a second copy.`);
   };
 
   return (
@@ -1237,7 +1263,7 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
                   if (homeId.length === 0) return;
                   const incoming = readWidgetClipboard();
                   if (incoming.length === 0) {
-                    setLayoutNotice('Copy a widget first.');
+                    showLayoutNotice('Copy a widget first.', true);
                     return;
                   }
                   applyPaste(incoming, homeId);
@@ -1250,7 +1276,17 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
           )}
           <button class={`button${homeFocus ? ' button--primary' : ' button--quiet'}`} type="button" aria-pressed={homeFocus} onClick={onHomeFocusToggle}><Icon name="expand" size={15} />{homeFocus ? 'Exit full screen' : 'Full screen'}</button>
           <button class={`button${templatesOpen ? ' button--primary' : ' button--quiet'}`} type="button" aria-pressed={templatesOpen} onClick={() => setTemplatesOpen((value) => !value)}><Icon name="home" size={15} />Homes</button>
-          <button class={`button${editing ? ' button--primary' : ''}`} type="button" aria-pressed={editing} onClick={() => { if (!editing && widgets.some((widget) => widget.layout === undefined)) commitLayout(layout); setEditing((value) => !value); setAdding(false); setSettingsWidgetId(null); setSelectedWidgetId(null); finishDrag(); }}><Icon name={editing ? 'check' : 'edit'} size={15} />{editing ? 'Done editing' : 'Customize'}</button>
+          <button class={`button${editing ? ' button--primary' : ''}`} type="button" aria-pressed={editing} onClick={() => {
+            if (!editing && widgets.some((widget) => widget.layout === undefined)) commitLayout(layout);
+            pasteRequest.current++;
+            setLayoutNotice(null);
+            setEditing((value) => !value);
+            setAdding(false);
+            setHomarrOpen(false);
+            setSettingsWidgetId(null);
+            setSelectedWidgetId(null);
+            finishDrag();
+          }}><Icon name={editing ? 'check' : 'edit'} size={15} />{editing ? 'Done editing' : 'Customize'}</button>
         </div>
       </div>
       {templatesOpen && <HomeTemplatePanel templates={templates} activeHomeId={activeTemplate.id} onHomeChange={onHomeChange} onClose={() => setTemplatesOpen(false)} />}
@@ -1300,14 +1336,20 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
       )}
       {editing && <div class="home-editing-hint"><Icon name="menu" size={14} /><span>{stacked
         ? 'Widen the window to move and resize widgets. Settings, copy, and remove still work here.'
-        : 'Drag a widget by its title bar to move it anywhere; other widgets make room. Drag the corner to resize. Select a widget and use the arrow keys to nudge it, or Shift and arrows to resize.'}</span></div>}
+        : 'Drag a title bar to move or a corner to resize. Use arrows to move a selected widget and Shift + arrows to resize. Open settings to edit, copy or remove a widget.'}</span></div>}
       {editing && settingsWidgetId !== null && (() => {
         const widget = widgets.find((item) => item.id === settingsWidgetId);
         const rect = rectFor(settingsWidgetId);
         if (widget === undefined || rect === undefined) return null;
-        return <WidgetSettings key={widget.id} widget={widget} rect={rect} otherHomes={otherHomes} onChange={(patch) => updateWidget(widget.id, patch)} onResize={(span) => setWidgetRect(widget.id, { x: rect.x, y: rect.y, ...span })} onCopyToHome={(homeId) => { setSelectedWidgetId(widget.id); applyPaste([widget], homeId); }} onClose={() => setSettingsWidgetId(null)} />;
+        return <WidgetSettings key={widget.id} widget={widget} rect={rect} otherHomes={otherHomes}
+          onChange={(patch) => updateWidget(widget.id, patch)}
+          onResize={(span) => setWidgetRect(widget.id, { x: rect.x, y: rect.y, ...span })}
+          onCopyToHome={(homeId) => { applyPaste([widget], homeId); setSettingsWidgetId(null); }}
+          onCopy={() => { copyWidgets([widget]); setSettingsWidgetId(null); }}
+          onRemove={() => removeWidget(widget)}
+          onClose={() => setSettingsWidgetId(null)} />;
       })()}
-      {layoutNotice !== null && <div class="home-layout-notice" role="status"><Icon name="check" size={14} /><span>{layoutNotice}</span></div>}
+      {layoutNotice !== null && <div class="home-layout-notice" role={layoutNotice.warning ? 'alert' : 'status'}><Icon name={layoutNotice.warning ? 'warning' : 'check'} size={14} /><span>{layoutNotice.message}</span></div>}
       {!editing && !homeFocus && (
         <>
           <HomeSummary {...readings} />
@@ -1343,23 +1385,30 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
               class={`home-widget home-widget--kind-${widget.kind}${dragging ? ' is-dragging' : ''}${editing && selectedWidgetId === widget.id ? ' is-selected' : ''}`}
               key={widget.id}
               style={style}
+              onFocusIn={(event) => {
+                if (editing && event.target instanceof Element && event.target.closest('.home-widget__toolbar')) setSelectedWidgetId(widget.id);
+              }}
               onClick={(event) => {
                 if (!editing) return;
                 const target = event.target;
-                if (target instanceof HTMLElement && target.closest('button, input, select, textarea, a')) return;
+                if (target instanceof Element && target.closest('button, input, select, textarea, a')) return;
                 setSelectedWidgetId(widget.id);
               }}
             >
               <header onPointerDown={(event) => {
                 const target = event.target;
-                if (target instanceof HTMLElement && target.closest('button, input, select, textarea, a')) return;
+                if (target instanceof Element && target.closest('button, input, select, textarea, a')) return;
                 beginPointer(event, widget.id, 'move');
               }}>
-                <div>{widget.kind === 'shortcut' ? <ShortcutMark name={widget.title} url={widget.url} icon={widget.icon} size={16} /> : <Icon name={widgetIcons[widget.kind]} size={16} />}<h2>{widget.title}</h2></div>
+                <div>{widget.kind === 'shortcut' ? <ShortcutMark name={widget.title} url={widget.url} icon={widget.icon} size={16} /> : <Icon name={widgetIcons[widget.kind]} size={16} />}<h2 title={widget.title}>{widget.title}</h2></div>
                 {!editing && serversEnabled && widget.kind === 'servers' && <a class="prism-home-action" href="#servers">View all <Icon name="chevron" size={14} /></a>}
                 {!editing && widget.kind === 'note' && <button class="prism-home-action" type="button" onClick={() => setExpandedNoteId(widget.id)} aria-label={`Expand ${widget.title}`}><Icon name="expand" size={15} /></button>}
+                {editing && <WidgetToolbar widget={widget} canDrag={!stacked} copied={copyFlash.flash === 'copied' && copiedSource === widget.id}
+                  onGrab={(event) => beginPointer(event, widget.id, 'move')}
+                  onSettings={() => { setSelectedWidgetId(widget.id); setSettingsWidgetId(widget.id); }}
+                  onCopy={() => { setSelectedWidgetId(widget.id); copyWidgets([widget]); }}
+                  onRemove={() => removeWidget(widget)} />}
               </header>
-              {editing && <WidgetToolbar widget={widget} canDrag={!stacked} copied={copyFlash.flash === 'copied' && copiedSource === widget.id} onGrab={(event) => beginPointer(event, widget.id, 'move')} onSettings={() => { setSelectedWidgetId(widget.id); setSettingsWidgetId((current) => current === widget.id ? null : widget.id); }} onCopy={() => { setSelectedWidgetId(widget.id); copyWidgets([widget], 'selection'); }} onRemove={() => { if (settingsWidgetId === widget.id) setSettingsWidgetId(null); changeWidgets((current) => current.filter((candidate) => candidate.id !== widget.id)); }} />}
               {!serversEnabled && widget.kind === 'servers'
                 ? <div class="home-widget__empty">Servers are disabled in Settings.</div>
                 : <WidgetBody widget={widget} editing={editing} onChange={(patch) => updateWidget(widget.id, patch)} data={readings} csrfToken={csrfToken} canManageDocker={canManageDocker} onSessionExpired={onSessionExpired} />}

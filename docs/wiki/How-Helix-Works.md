@@ -49,8 +49,8 @@ Say you press **Start** on a server.
 4. `helixd` sends a typed request to the broker over a local Unix socket.
 5. The broker takes the server's operation lock, starts the container, and
    reports progress as a job.
-6. The dashboard shows the job in the **Background activity** tray and polls
-   it every second until it finishes.
+6. The dashboard briefly shows a notification and keeps checking the job
+   after the notification disappears. Select the bell to see its progress.
 
 If you reload the page in the middle, the browser still has the job ID. It
 picks up the same job instead of pressing Start again.

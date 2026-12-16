@@ -23,11 +23,20 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
-## Changes in the 1.15.0 source
+## Changes in the 1.15.1 source
 
 The [latest published release](https://github.com/Riqqqque/Helix/releases/latest) determines what
 the standard installer fetches. The source tree can be ahead of that tag.
 Check the installed version before relying on these features.
+
+- Switching servers keeps unsent commands and unsaved Minecraft settings
+  with their original server.
+- Console switches leave their labels visible. Narrow Home widgets keep
+  editing controls within reach.
+- Notifications disappear automatically. The
+  [bell menu](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#the-bell-menu) shows job progress and results.
+
+### Prism in 1.15.0
 
 - [Quick switch](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#quick-switch)
   opens a page or game server by name.
@@ -53,6 +62,7 @@ Check the installed version before relying on these features.
 
 | Release | Highlights |
 | --- | --- |
+| 1.15.1 | Separate drafts per server, console and Home layout fixes, and timed notifications |
 | 1.15.0 | Prism dashboard, Quick switch, Home summary, expanded notes and server CPU charts |
 | 1.14.1 | [Updater fix](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates) for “No such image” during rollback preparation |
 | 1.14.0 | Home recovery, bundled game icons and Calcite support |

@@ -140,6 +140,60 @@
 .page--home .home-grid .home-widget { border-radius: 15px; }
 .page--home .home-widget h2 { font-size: 15px; letter-spacing: -.015em; }
 .page--home .home-widget > header { flex-shrink: 0; }
+
+/* The grid can fit a one-column shortcut even on a desktop. Size the
+   toolbar to the actual tile, keeping every action in its dialog. */
+.page--home .home-grid.is-editing .home-widget { container: home-tile / inline-size; }
+.page--home .home-widget__toolbar { flex: none; box-shadow: none; }
+.page--home .home-editing-hint,
+.page--home .home-layout-notice {
+  font-size: 12px;
+  line-height: 1.5;
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+.page--home .home-editing-hint { color: var(--muted); }
+.page--home .home-layout-notice[role="alert"] { color: var(--warning); }
+.page--home :is(.home-layout-notice, .home-editing-hint) svg { flex: none; }
+.page--home .home-shortcut-editor { align-content: safe center; padding: 3px 20px 3px 10px; }
+.page--home .home-shortcut-editor label,
+.page--home .home-widget-settings__grid > label { min-width: 0; }
+.page--home .home-shortcut-editor input,
+.page--home .home-widget-settings__grid :is(input, select) { min-width: 0; font-size: 13px; }
+.page--home .home-shortcut-editor :is(label span, small),
+.page--home .home-widget-settings__grid > label > span:first-child,
+.page--home .home-color-control button,
+.page--home .home-widget-toggle :is(strong, small) { font-size: 12px; }
+.page--home .dialog h2 { overflow-wrap: anywhere; }
+.page--home .dialog .home-shortcut-editor { padding: 0; }
+.page--home .dialog-actions { flex-wrap: wrap; }
+.page--home .dialog-actions .button--danger-quiet { margin-right: auto; }
+@container home-tile (max-width: 249px) {
+  .page--home .home-widget__toolbar button:not([aria-haspopup="dialog"]) { display: none; }
+  .page--home .home-widget > header { gap: 4px; padding: 5px; }
+  .page--home .home-note-page-settings { gap: 4px; padding-inline: 5px; }
+  .page--home .home-note-page-settings button { flex: none; width: 30px; padding: 0; }
+  .page--home .home-note-page-settings button span { display: none; }
+}
+@container home-tile (max-width: 144px) {
+  .page--home .home-widget--kind-shortcut > .home-shortcut-editor { display: none; }
+  .page--home .home-widget--kind-shortcut > header {
+    flex: 1;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+    padding: 4px 4px 14px;
+    border: 0;
+  }
+  .page--home .home-widget--kind-shortcut > header > div:first-child {
+    flex: none;
+    max-width: 100%;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .page--home .home-widget--kind-shortcut h2 { font-size: 12px; }
+}
+
 .page--home .home-grid:not(.is-editing) .home-widget--kind-shortcut {
   container-type: size;
 }
@@ -261,7 +315,9 @@
 }
 
 .page--home .home-note-pages { flex: none; gap: 5px; }
-.page--home .home-note-pages button { border-radius: 7px; font-size: 12px; }
+.page--home .home-note-pages button { flex: none; border-radius: 7px; font-size: 12px; }
+.page--home .home-note-page-settings :is(label, input) { min-width: 0; }
+.page--home .home-note-page-settings label span { font-size: 12px; }
 .page--home .home-note-pages button.is-active {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);

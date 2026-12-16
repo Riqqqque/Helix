@@ -1,6 +1,6 @@
 # Architecture
 
-This guide maps the Helix 1.15.0 source. It covers the Rust crates, the frontend,
+This guide maps the Helix 1.15.1 source. It covers the Rust crates, the frontend,
 where data lives, which process runs with which privileges, and how a request
 moves through the system. For a plain-language tour, start with
 [How Helix Works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works).
@@ -21,7 +21,7 @@ flowchart LR
 ## Workspace crates
 
 The Cargo workspace (`Cargo.toml`) has twelve members. All share version
-`1.15.0`, edition 2024, `rust-version = "1.100"`, and the
+`1.15.1`, edition 2024, `rust-version = "1.100"`, and the
 `AGPL-3.0-or-later` license. `unsafe_code` is forbidden workspace-wide.
 
 | Crate | Builds | Role |
@@ -49,7 +49,7 @@ The dashboard is a static Preact 11 and TypeScript app built by Vite into
 `frontend/dist`. `helixd` serves those files; Node.js is a build tool only.
 
 - `frontend/src/main.tsx` boots the app; `app.tsx` holds the shell (sidebar,
-  top bar, mobile bar, background-operation tray) and picks the page from the
+  top bar, mobile bar, activity notifications) and picks the page from the
   URL fragment (`navigation.ts`).
 - Each page is a `*-route.tsx` wrapper that lazy-loads its module, so the
   first load stays small. Hovering or focusing a sidebar link preloads it.
