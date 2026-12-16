@@ -4,6 +4,17 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.16.1 - 2026-12-15
+
+- **Back up and update** shows which part of a Minecraft modpack update is
+  running, from preparing the download to checking that the game starts.
+  If Helix needs to restore the safety backup, the dialog shows recovery.
+- The update dialog and bell menu show elapsed time, when progress last
+  changed and when Helix last replied. A slow step can hold the same
+  percentage while the dashboard continues to receive replies.
+- Server backup jobs report archive creation, verification and cleanup.
+  During capture, the job reports how much data Helix has written.
+
 ## 1.16.0 - 2026-12-15
 
 ### Minecraft modpacks

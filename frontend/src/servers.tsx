@@ -118,6 +118,7 @@ import {
   START_WITH_HOST_DETAIL,
   START_WITH_HOST_TITLE,
 } from "./start-with-host";
+import { JobMeter } from "./job-meter";
 import { useJobPolling, type JobPollingController } from "./job-polling";
 import { ConsoleText, isHelixStatusCheckLine } from "./console-format";
 import { MemoryInput } from "./memory-input";
@@ -2264,6 +2265,7 @@ function ServerActionDialog({
   const [error, setError] = useState<string | null>(null);
   const [effectiveAction, setEffectiveAction] = useState<ServerAction>(action);
   const [killConfirm, setKillConfirm] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const label =
     effectiveAction === "update" && modpack !== null
       ? "Update modpack"
@@ -2273,7 +2275,10 @@ function ServerActionDialog({
     job,
     csrfToken,
     baseDelayMs: 900,
-    onJob: setJob,
+    onJob: (next) => {
+      setCheckedAt(Date.now());
+      setJob(next);
+    },
     onComplete,
     onSessionExpired,
   });
@@ -2283,6 +2288,7 @@ function ServerActionDialog({
     try {
       const dispatch = await runServerAction(server.id, next, csrfToken);
       setEffectiveAction(next);
+      setCheckedAt(null);
       setKillConfirm(false);
       if (dispatch.jobId === null) {
         await onComplete();
@@ -2314,6 +2320,7 @@ function ServerActionDialog({
       server.manager === "helix" &&
       active &&
       (effectiveAction === "stop" || effectiveAction === "restart");
+    const updatingPack = effectiveAction === "update" && modpack !== null;
     const updateDetail = completedUpdateDetail(job);
     const backupId =
       typeof updateDetail?.backup_id === "string" &&
@@ -2338,7 +2345,7 @@ function ServerActionDialog({
         onClose={() => canClose && onClose()}
       >
         <div class="job-progress">
-          <div class={`job-icon job-icon--${job.status}`}>
+          <div class={`job-icon job-icon--${active && polling.paused ? "paused" : job.status}`}>
             <Icon
               name={
                 job.status === "complete"
@@ -2354,41 +2361,45 @@ function ServerActionDialog({
               size={26}
             />
           </div>
-          <strong>{job.stage}</strong>
-          <span>
-            {active
-              ? effectiveAction === "kill"
-                ? "SIGKILL is in flight. Closing after a status-check problem will not interrupt it."
-                : "This runs in the background. Closing after a status-check problem will not interrupt it."
-              : job.status === "complete"
-                ? effectiveAction === "update" && modpack !== null
-                  ? alreadyCurrent
-                    ? `${modpack.projectTitle} is already current. No backup or files were changed.`
-                    : `${server.name} passed its startup check. The pre-update backup is ready if you need to restore it.`
-                  : pendingError !== null
-                    ? `${server.name} is ready, but its staged file changes were not installed: ${pendingError}`
-                    : appliedCount > 0
-                      ? `${server.name} is ready with ${appliedCount} staged change${appliedCount === 1 ? "" : "s"} installed.`
-                      : `${server.name} is ready.`
-                : (job.error ?? "Helix could not finish the action.")}
-          </span>
-          <ProgressBar
-            value={
-              active ? Math.max(job.progressPercent, 12) : job.progressPercent
-            }
-            tone={
-              job.status === "failed" || effectiveAction === "kill"
-                ? "danger"
-                : "normal"
-            }
-          />
-          <small>
-            {active
-              ? effectiveAction === "kill"
-                ? "Sending SIGKILL…"
-                : "Working safely…"
-              : `${job.progressPercent}%`}
-          </small>
+          <strong role="status">{job.stage}</strong>
+          {active ? (
+            <>
+              <span>
+                {effectiveAction === "kill"
+                  ? "SIGKILL was requested. Closing this dialog will not interrupt it."
+                  : `${server.name} · You can also track this job in Notifications.`}
+              </span>
+              <JobMeter
+                key={job.id}
+                job={job}
+                label={label}
+                modpack={updatingPack}
+                checkedAt={checkedAt}
+                paused={polling.paused}
+                retrying={polling.error !== null}
+                danger={effectiveAction === "kill"}
+              />
+            </>
+          ) : (
+            <>
+              <span>
+                {job.status === "complete"
+                  ? updatingPack
+                    ? alreadyCurrent
+                      ? `${modpack.projectTitle} is already current. No backup or files were changed.`
+                      : updateDetail?.runtime_validation_performed !== true || backupId === null
+                        ? `${server.name} finished the update.`
+                        : `${server.name} passed both startup checks.${updateDetail?.previous_state_restored === true ? " The server is stopped again." : ""} The safety backup is ready to restore.`
+                    : pendingError !== null
+                      ? `${server.name} is ready, but its staged file changes were not installed: ${pendingError}`
+                      : appliedCount > 0
+                        ? `${server.name} is ready with ${appliedCount} staged change${appliedCount === 1 ? "" : "s"} installed.`
+                        : `${server.name} is ready.`
+                  : (job.error ?? "Helix could not finish the action.")}
+              </span>
+              <small>{formatDuration(Math.max(0, (job.updatedAtUnixMs - job.createdAtUnixMs) / 1_000))} elapsed</small>
+            </>
+          )}
         </div>
         {canEscapeWithKill && killConfirm && (
           <div class="dialog-copy">

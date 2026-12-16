@@ -3388,6 +3388,85 @@ textarea:focus {
   color: var(--quiet);
   font-size: 11px;
 }
+.job-progress > strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.job-meter {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.job-meter__summary,
+.job-meter__timing {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.job-meter__summary b {
+  font-size: 20px;
+  letter-spacing: -0.03em;
+}
+.job-meter .progress {
+  display: block;
+  height: 8px;
+}
+.job-meter .progress i {
+  transition: width 220ms ease-out;
+}
+.job-meter small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.job-meter__timing small.is-delayed {
+  color: var(--warning);
+}
+.job-meter__phases {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  gap: 5px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.job-meter__phases li {
+  padding: 6px 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--line) 38%, transparent);
+  overflow-wrap: anywhere;
+}
+.job-meter__phases .is-done {
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 10%, transparent);
+}
+.job-meter__phases [aria-current] {
+  font-weight: 700;
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+.operation-continuity__item .job-meter {
+  gap: 4px;
+}
+.operation-continuity__item .job-meter__summary b {
+  font-size: 14px;
+}
+.operation-continuity__item .job-meter .progress {
+  height: 5px;
+}
+@media (max-width: 475px) {
+  .job-meter__phases {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
 .job-progress .modpack-create-result,
 .job-progress .creation-network-result {
   width: 100%;
@@ -7688,12 +7767,6 @@ textarea:focus {
   color: var(--danger);
 }
 
-.operation-continuity__item progress {
-  width: 100%;
-  height: 5px;
-  margin-top: 3px;
-  accent-color: var(--accent);
-}
 
 .operation-continuity__error {
   display: block;

@@ -8,6 +8,13 @@ ordering; it is not evidence that a feature works.
 Status vocabulary: **NOT STARTED**, **DESIGNING**, **IMPLEMENTING**,
 **IMPLEMENTED — UNVALIDATED**, **TESTED**, **BLOCKED**, **COMPLETE**.
 
+## 1.16.1
+
+Modpack updates and server backups report stages through the existing job
+API. The dashboard separates the time since the last progress report from
+the time since Helix last answered. Percentages mark steps in the operation.
+A loader install or archive check can run for several minutes at one step.
+
 ## 1.16.0
 
 Modpack preparation skips Euphoria Patcher on dedicated servers. Modpack

@@ -36,6 +36,10 @@ running:
 | Running Calcite, Pumpkin, Hytale, Valheim, V Rising, Terraria, Palworld, and the other games | Stop, back up, start again. | `stopped` |
 | Any stopped server | Back up. The server stays stopped. | `offline` |
 
+Open the [bell menu](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#the-bell-menu)
+to follow the backup. Helix reports the archive size as it grows, then
+checks the completed archive. During verification the size stays the same.
+
 The job result includes `backup_id`, `mode`, and any backups the keep rules moved
 to the trash (`retention_trashed`).
 

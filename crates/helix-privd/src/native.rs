@@ -3543,11 +3543,12 @@ impl NativeManager {
         id: &str,
         action: ServerAction,
         mut waiting: impl FnMut(Option<&str>),
+        progress: &JobProgress<'_>,
     ) -> Result<Value, String> {
         let manifest = self.load_manifest(id.strip_prefix("helix:").unwrap_or(id))?;
         match action {
             ServerAction::Kill => self.kill_instance(&manifest),
-            exclusive => self.exclusive_server_action(&manifest, exclusive, &mut waiting),
+            exclusive => self.exclusive_server_action(&manifest, exclusive, &mut waiting, progress),
         }
     }
 
@@ -3556,6 +3557,7 @@ impl NativeManager {
         manifest: &InstanceManifest,
         action: ServerAction,
         waiting: &mut dyn FnMut(Option<&str>),
+        progress: &JobProgress<'_>,
     ) -> Result<Value, String> {
         let mut waited = false;
         let _operation =
@@ -3607,7 +3609,7 @@ impl NativeManager {
                 json!({"online": true, "previously_running": was_running, "applied_pending": applied, "pending_error": pending_error})
             }
             ServerAction::Backup => {
-                let outcome = self.backup(manifest)?;
+                let outcome = self.backup_reporting(manifest, progress)?;
                 let mode = if outcome.live {
                     "live"
                 } else if was_running {
@@ -3624,14 +3626,16 @@ impl NativeManager {
             }
             ServerAction::Update => {
                 if manifest.modpack.is_some() {
-                    return self.update_minecraft_modpack(manifest).map(|detail| {
-                        json!({
-                            "instance_id": format!("helix:{}", manifest.id),
-                            "action": action,
-                            "accepted": true,
-                            "detail": detail
-                        })
-                    });
+                    return self
+                        .update_minecraft_modpack(manifest, progress)
+                        .map(|detail| {
+                            json!({
+                                "instance_id": format!("helix:{}", manifest.id),
+                                "action": action,
+                                "accepted": true,
+                                "detail": detail
+                            })
+                        });
                 }
                 let changed = self.update(manifest)?;
                 json!({
@@ -7303,18 +7307,36 @@ impl NativeManager {
     }
 
     fn backup(&self, manifest: &InstanceManifest) -> Result<BackupOutcome, String> {
+        self.backup_reporting(manifest, &|_, _| {})
+    }
+
+    fn backup_reporting(
+        &self,
+        manifest: &InstanceManifest,
+        progress: &JobProgress<'_>,
+    ) -> Result<BackupOutcome, String> {
         let running = self.runtime_running_checked(manifest)?;
+        if running {
+            progress("Preparing the running server for a consistent backup", 15);
+        }
         let live = running && pause_world_saves(manifest);
         let path = if live {
-            self.archive_paused_world(manifest)?
+            self.archive_paused_world_reporting(manifest, progress)?
         } else {
             if running {
+                progress("Stopping the server for a consistent backup", 20);
                 self.stop_runtime_for_files(manifest)?;
             }
-            let capture = self.capture_archive(manifest, false);
+            let capture = self.capture_archive_reporting(manifest, false, Some((progress, 35)));
             // The archive is closed. Bring the server back before the integrity pass.
+            if running {
+                progress("Restarting the server after capture", 65);
+            }
             let restart = self.restart_if_previously_running(manifest, running);
-            let archive = capture.and_then(|c| c.verify_and_publish(manifest));
+            let archive = capture.and_then(|c| {
+                progress("Checking backup integrity and saving its definition", 80);
+                c.verify_and_publish(manifest)
+            });
             match (archive, restart) {
                 (Ok(path), Ok(())) => path,
                 (Err(error), Ok(())) => return Err(error),
@@ -7328,6 +7350,7 @@ impl NativeManager {
                 }
             }
         };
+        progress("Applying backup retention rules", 95);
         let retention = self.tidy_after_backup(manifest, &path);
         Ok(BackupOutcome {
             path,
@@ -11723,6 +11746,34 @@ fn map_download_curl_error(error: String) -> String {
     } else {
         error
     }
+}
+
+type JobProgress<'a> = dyn Fn(&str, u8) + Sync + 'a;
+
+// Observe only the private output file of a blocking tar/curl invocation.
+// A stalled writer must not advance the progress bar or the last-report time.
+fn watch_output<T>(path: &Path, report: impl Fn(u64) + Send, work: impl FnOnce() -> T) -> T {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    thread::scope(|scope| {
+        let (done, receiver) = channel::<()>();
+        // If a watcher cannot be started, proceed without intermediate sizes.
+        let _watcher = thread::Builder::new().spawn_scoped(scope, move || {
+            let mut previous = 0;
+            while let Err(RecvTimeoutError::Timeout) = receiver.recv_timeout(Duration::from_secs(3))
+            {
+                if let Ok(metadata) = fs::symlink_metadata(path)
+                    && metadata.is_file()
+                    && metadata.len() > previous
+                {
+                    previous = metadata.len();
+                    report(previous);
+                }
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
 }
 
 fn run_program(program: &Path, args: &[String], timeout_seconds: u64) -> Result<String, String> {

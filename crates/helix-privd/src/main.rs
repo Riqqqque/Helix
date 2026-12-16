@@ -2108,14 +2108,19 @@ impl BrokerContext {
                     job.stage = stage.to_owned();
                     job.progress_percent = 10;
                 });
-                let result = native.server_action_reporting(&instance_id, action, |blocker| {
-                    context.update_job(&worker_job_id, |job| {
-                        job.stage = blocker.map_or_else(
-                            || stage.to_owned(),
-                            |blocker| format!("Waiting for {blocker}"),
-                        );
-                    });
-                });
+                let result = native.server_action_reporting(
+                    &instance_id,
+                    action,
+                    |blocker| {
+                        context.update_job(&worker_job_id, |job| {
+                            job.stage = blocker.map_or_else(
+                                || stage.to_owned(),
+                                |blocker| format!("Waiting for {blocker}"),
+                            );
+                        });
+                    },
+                    &|label, percent| context.report_job_progress(&worker_job_id, label, percent),
+                );
                 let completion_stage = server_action_completion_stage(action, &result);
                 context.finish_job(&worker_job_id, result, completion_stage);
             })
@@ -3240,10 +3245,7 @@ impl BrokerContext {
                 });
                 let result = native
                     .create_minecraft_modpack(&spec, |stage, progress| {
-                        context.update_job(&worker_job_id, |job| {
-                            job.stage = stage.to_owned();
-                            job.progress_percent = progress;
-                        });
+                        context.report_job_progress(&worker_job_id, stage, progress);
                     })
                     .map(|value| {
                         context.apply_creation_exposure(value, &spec.name, spec.network_exposure)
@@ -3461,6 +3463,25 @@ impl BrokerContext {
             .get(job_id)
             .ok_or_else(|| "the selected job does not exist".to_owned())?;
         to_value(job)
+    }
+
+    // Save coarse checkpoints for interrupted-job diagnostics. Avoid rewriting
+    // the whole journal for every file, byte counter or readiness check.
+    fn report_job_progress(&self, job_id: &str, stage: &str, percent: u8) {
+        if let Ok(mut jobs) = self.jobs.lock()
+            && let Some(job) = jobs.get_mut(job_id)
+            && job.status == JobState::Running
+        {
+            let percent = percent.min(99);
+            let checkpoint = job.progress_percent / 10 != percent / 10
+                || (stage.starts_with("Recovery") && !job.stage.starts_with("Recovery"));
+            job.stage = stage.to_owned();
+            job.progress_percent = percent;
+            job.updated_at_unix_ms = now_unix_ms();
+            if checkpoint {
+                self.persist_jobs(&jobs);
+            }
+        }
     }
 
     fn update_job(&self, job_id: &str, update: impl FnOnce(&mut JobRecord)) {
@@ -4222,6 +4243,33 @@ mod tests {
             jobs: Mutex::new(HashMap::new()),
             jobs_path: None,
         }
+    }
+
+    #[test]
+    fn only_progress_checkpoints_are_saved_and_late_reports_are_ignored() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("jobs.json");
+        let mut context = context();
+        context.jobs_path = Some(path.clone());
+        let (id, _) = context.queue_job("server_update", None, None).unwrap();
+        context.update_job(&id, |job| job.status = JobState::Running);
+        context.report_job_progress(&id, "Writing the safety backup", 60);
+        let running = fs::read(&path).unwrap();
+        assert_eq!(load_jobs(Some(&path))[&id].progress_percent, 60);
+        context.report_job_progress(&id, "Checking the safety backup", 66);
+        let status = context.job_status(&id).unwrap();
+        assert_eq!(status["stage"], "Checking the safety backup");
+        assert_eq!(status["progress_percent"], 66);
+        assert_eq!(fs::read(&path).unwrap(), running);
+        context.report_job_progress(&id, "Second startup check", 93);
+        context.report_job_progress(&id, "Recovery · restoring backup", 98);
+        assert_eq!(load_jobs(Some(&path))[&id].progress_percent, 98);
+        context.report_job_progress(&id, "Finishing", 100);
+        assert_eq!(context.job_status(&id).unwrap()["progress_percent"], 99);
+        context.finish_job(&id, Ok(json!({})), "Done");
+        context.report_job_progress(&id, "Late report", 30);
+        assert_eq!(context.job_status(&id).unwrap()["stage"], "Done");
+        assert_eq!(load_jobs(Some(&path))[&id].progress_percent, 100);
     }
 
     #[test]

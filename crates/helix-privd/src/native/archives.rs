@@ -170,11 +170,23 @@ impl NativeManager {
         &self,
         manifest: &InstanceManifest,
     ) -> Result<PathBuf, String> {
+        self.archive_paused_world_reporting(manifest, &|_, _| {})
+    }
+
+    pub(super) fn archive_paused_world_reporting(
+        &self,
+        manifest: &InstanceManifest,
+        progress: &JobProgress<'_>,
+    ) -> Result<PathBuf, String> {
         let mut guard = PausedWorld(Some(manifest));
-        let capture = self.capture_archive(manifest, true);
+        let capture = self.capture_archive_reporting(manifest, true, Some((progress, 35)));
+        progress("Resuming Minecraft world saves", 65);
         let resumed = resume_world_saves(manifest);
         guard.0 = None;
-        let archive = capture.and_then(|c| c.verify_and_publish(manifest));
+        let archive = capture.and_then(|c| {
+            progress("Checking backup integrity and saving its definition", 80);
+            c.verify_and_publish(manifest)
+        });
         match (archive, resumed) {
             (Ok(path), Ok(())) => Ok(path),
             (Err(error), Ok(())) => Err(error),
@@ -192,6 +204,15 @@ impl NativeManager {
         &self,
         manifest: &InstanceManifest,
         live: bool,
+    ) -> Result<Capture, String> {
+        self.capture_archive_reporting(manifest, live, None)
+    }
+
+    pub(super) fn capture_archive_reporting(
+        &self,
+        manifest: &InstanceManifest,
+        live: bool,
+        report: Option<(&JobProgress<'_>, u8)>,
     ) -> Result<Capture, String> {
         let root = self.backup_path(&manifest.id)?;
         fs::create_dir_all(&root).map_err(|_| "could not create the backup directory")?;
@@ -221,13 +242,35 @@ impl NativeManager {
             &self.instance_path(&manifest.id)?,
             compressor.as_deref(),
         );
-        let output = run_program_output_bounded(
-            Path::new("/usr/bin/tar"),
-            &args,
-            30 * 60,
-            MAX_NATIVE_COMMAND_OUTPUT_BYTES,
-            &[],
-        )?;
+        let write = || {
+            run_program_output_bounded(
+                Path::new("/usr/bin/tar"),
+                &args,
+                30 * 60,
+                MAX_NATIVE_COMMAND_OUTPUT_BYTES,
+                &[],
+            )
+        };
+        let output = if let Some((progress, milestone)) = report {
+            let format = match compression {
+                BackupCompression::Zstd => "Zstandard",
+                BackupCompression::Gzip => "gzip",
+            };
+            let stage = format!("Writing the {format} backup");
+            progress(&stage, milestone);
+            watch_output(
+                &capture.partial,
+                |bytes| {
+                    progress(
+                        &format!("{stage} · {} KiB written", bytes / 1024),
+                        milestone,
+                    );
+                },
+                write,
+            )
+        } else {
+            write()
+        }?;
         match output.status.code() {
             Some(0) => Ok(capture),
             // A running server can change plugin data while tar is reading it.

@@ -39,6 +39,13 @@ Select the bell to check progress or review results for installs, backups
 and updates. The browser keeps up to 24 recent jobs for your account for
 up to seven days. You can dismiss finished jobs.
 
+For a running job, **Last progress** shows how recently the job reported
+an update. **Last reply** shows when the dashboard last heard from Helix.
+A recent reply means the dashboard can still reach Helix. Some steps,
+such as installing a loader, can hold the same percentage for several
+minutes. If you see **Status delayed**, check the connection and confirm
+the job result before submitting another request.
+
 A notification appears in the lower right for eight seconds when a job
 starts. Progress updates leave that timer alone. When the job finishes,
 a new notification lasts eight seconds for success or twelve for failure.
