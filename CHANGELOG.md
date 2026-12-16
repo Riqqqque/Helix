@@ -4,6 +4,20 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.15.1 - 2026-12-15
+
+### Prism fixes
+
+- Each server keeps its own unsent console command and unsaved Minecraft
+  settings while you switch between servers. Drafts stay in memory, so save
+  your work before leaving Servers or reloading the dashboard.
+- The **Live updates** and **Hide Helix status checks** switches no longer
+  cover their labels. The console makes room for the command field.
+- Home editing controls remain accessible on narrow widgets.
+- Notifications in the lower right disappear automatically. Open the bell
+  menu to check progress or review a finished job. Closing a notification
+  leaves the job running.
+
 ## 1.15.0 - 2026-12-15
 
 ### Prism dashboard

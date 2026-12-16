@@ -2787,18 +2787,26 @@ export function supportsMarketplaceSoftware(software: string): boolean {
   return /^(?:paper|purpur|folia|leaves|fabric|forge|neoforge|quilt|pufferfish|calcite|hytale)$/iu.test(software.trim());
 }
 
-function ConsolePanel({
+// Keep drafts local to the mounted Servers page. Never persist console input.
+type ServerDrafts = {
+  commands: Map<string, string>;
+  settings: Map<string, MinecraftSettings>;
+};
+
+export function ConsolePanel({
+  drafts,
   detail,
   csrfToken,
   canManageServers,
   onSessionExpired,
 }: {
+  drafts: ServerDrafts;
   detail: NativeServerDetail;
   csrfToken: string;
   canManageServers: boolean;
   onSessionExpired: () => void;
 }) {
-  const [command, setCommand] = useState("");
+  const [command, setCommand] = useState(() => drafts.commands.get(detail.id) ?? "");
   const [entries, setEntries] = useState<ConsoleHistoryEntry[]>([]);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -2924,8 +2932,9 @@ function ConsolePanel({
     }
   };
 
-  const submit = async (value = command): Promise<void> => {
-    const next = value.trim().replace(/^\//, "");
+  const submit = async (quickCommand?: string): Promise<void> => {
+    if (commandDisabled || serverIdFromHash(window.location.hash) !== detail.id) return;
+    const next = (quickCommand ?? command).trim().replace(/^\//, "");
     if (next.length === 0) return;
     followLatestRef.current = true;
     setAtLatest(true);
@@ -2934,7 +2943,10 @@ function ConsolePanel({
     setCommandNotice(null);
     try {
       const result = await sendConsoleCommand(detail.id, next, csrfToken);
-      setCommand("");
+      if (quickCommand === undefined && drafts.commands.get(detail.id) === command) {
+        drafts.commands.delete(detail.id);
+        setCommand("");
+      }
       if (!result.historyRecorded)
         setCommandNotice(
           result.response.length === 0
@@ -2976,7 +2988,7 @@ function ConsolePanel({
         <div>
           <h2>
             Persistent console{" "}
-            <InfoTip text="Helix stores this server’s console output on the host. Closing the dashboard does not stop collection or erase earlier boots." />
+            <InfoTip text={`History survives closed tabs and restarts. Helix keeps up to ${formatBytes(retention.maximumBytes)} in ${retention.files} files on the host, removing the oldest output first.`} />
           </h2>
           <p>
             {detail.kind !== "minecraft"
@@ -3062,15 +3074,17 @@ function ConsolePanel({
           />
           <span>Live updates</span>
         </label>
-        <label title="Helix checks the server over RCON once a minute, which Minecraft logs as two lines.">
-          <input
-            class="toggle-input"
-            type="checkbox"
-            checked={hideStatusChecks}
-            onChange={(event) => setHideStatusChecks(event.currentTarget.checked)}
-          />
-          <span>Hide Helix status checks</span>
-        </label>
+        {detail.kind === "minecraft" && (
+          <label title="Helix checks the server over RCON once a minute, which Minecraft logs as two lines.">
+            <input
+              class="toggle-input"
+              type="checkbox"
+              checked={hideStatusChecks}
+              onChange={(event) => setHideStatusChecks(event.currentTarget.checked)}
+            />
+            <span>Hide Helix status checks</span>
+          </label>
+        )}
       </div>
       <div
         ref={consoleRef}
@@ -3102,7 +3116,7 @@ function ConsolePanel({
           </div>
         ) : (
           entries
-            .filter((entry) => !hideStatusChecks || entry.kind !== "output" || !isHelixStatusCheckLine(entry.text))
+            .filter((entry) => detail.kind !== "minecraft" || !hideStatusChecks || entry.kind !== "output" || !isHelixStatusCheckLine(entry.text))
             .map((entry, index) => {
             const time = entryTime(entry);
             if (entry.kind === "boot")
@@ -3190,7 +3204,12 @@ function ConsolePanel({
         <span>&gt;</span>
         <input
           value={command}
-          onInput={(event) => setCommand(event.currentTarget.value)}
+          onInput={(event) => {
+            const text = event.currentTarget.value;
+            if (text) drafts.commands.set(detail.id, text);
+            else drafts.commands.delete(detail.id);
+            setCommand(text);
+          }}
           disabled={commandDisabled}
           title={commandTitle}
           placeholder={
@@ -3228,6 +3247,7 @@ export function minecraftPvpUsesGameRule(software: string, version: string): boo
 }
 
 export function SettingsPanel({
+  drafts,
   detail,
   csrfToken,
   servers,
@@ -3238,6 +3258,7 @@ export function SettingsPanel({
   onSaved,
   onSessionExpired,
 }: {
+  drafts?: ServerDrafts;
   detail: NativeServerDetail & { settings: MinecraftSettings };
   csrfToken: string;
   servers: ManagedServer[];
@@ -3248,7 +3269,7 @@ export function SettingsPanel({
   onSaved: () => Promise<void> | void;
   onSessionExpired: () => void;
 }) {
-  const [settings, setSettings] = useState<MinecraftSettings>(detail.settings);
+  const [settings, setSettings] = useState(() => drafts?.settings.get(detail.id) ?? detail.settings);
   const [saved, setSaved] = useState(detail.settings);
   const [busy, setBusy] = useState(false);
   const [restartPending, setRestartPending] = useState(false);
@@ -3259,13 +3280,19 @@ export function SettingsPanel({
   const pvpUsesGameRule = minecraftPvpUsesGameRule(detail.software, detail.minecraftVersion);
   const dirty = JSON.stringify(settings) !== JSON.stringify(saved);
   const savedRestartPending = restartPending || (detail.status === "online" && detail.configChanges?.state === "changed" && detail.configChanges.files.includes("server.properties"));
-  const canSave = canManageServers && dirty && !busy && settings.motd.trim().length > 0 &&
+  const conflict = dirty && settings.expectedRevision !== detail.settings.expectedRevision;
+  const canSave = canManageServers && dirty && !conflict && !busy && settings.motd.trim().length > 0 &&
     Number.isFinite(settings.gamePort) && settings.gamePort >= 1024 && Number.isFinite(settings.memoryMb);
   const restartFields = new Set(settings.restartBehavior.restartRequiredFields);
   const update = <K extends keyof MinecraftSettings>(
     key: K,
     value: MinecraftSettings[K],
-  ): void => setSettings((current) => ({ ...current, [key]: value }));
+  ): void => {
+    const next = { ...settings, [key]: value };
+    if (JSON.stringify(next) === JSON.stringify(saved)) drafts?.settings.delete(detail.id);
+    else drafts?.settings.set(detail.id, next);
+    setSettings(next);
+  };
   const settingKeys: Record<MinecraftSettingField, keyof MinecraftSettings> = {
     motd: "motd", game_mode: "gameMode", difficulty: "difficulty", max_players: "maxPlayers",
     view_distance: "viewDistance", simulation_distance: "simulationDistance", player_idle_timeout: "playerIdleTimeout",
@@ -3276,11 +3303,13 @@ export function SettingsPanel({
     restartFields.has(field) && (settings[settingKeys[field]] !== saved[settingKeys[field]] || (restartPending && changedFields.includes(field)))
       ? <em class="restart-field" title="This saved value takes effect after a server restart">Restart</em> : null;
   const save = async (restartAfterSave = false): Promise<void> => {
+    if (!canSave || serverIdFromHash(window.location.hash) !== detail.id) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const result = await saveServerSettings(detail.id, settings, csrfToken);
+      if (drafts?.settings.get(detail.id) === settings) drafts.settings.delete(detail.id);
       setSettings(result.settings);
       setSaved(result.settings);
       if (result.changed) {
@@ -3579,6 +3608,8 @@ export function SettingsPanel({
         <span>
           {!canManageServers
             ? "View only · games.manage is required to change settings"
+            : conflict
+              ? "Server settings changed. Copy your edits before discarding to load the latest settings."
             : dirty
               ? "Unsaved changes"
               : savedRestartPending
@@ -3595,7 +3626,7 @@ export function SettingsPanel({
           {busy ? "Saving…" : "Save settings"}
         </button>
         {dirty && <button class="button button--quiet" type="button" disabled={!canSave} onClick={() => void save(true)}>Save &amp; restart</button>}
-        {dirty && <button class="button button--quiet" type="button" disabled={busy} onClick={() => { setSettings(detail.settings); setSaved(detail.settings); setError(null); }}>Discard edits</button>}
+        {dirty && <button class="button button--quiet" type="button" disabled={busy} onClick={() => { drafts?.settings.delete(detail.id); setSettings(detail.settings); setSaved(detail.settings); setError(null); }}>Discard edits</button>}
       </div>
       </fieldset>
     </section>
@@ -5462,6 +5493,7 @@ function portDiagnostic(port: GamePortMapping | undefined): {
 }
 
 function NativeServerPage({
+  drafts,
   server,
   servers,
   csrfToken,
@@ -5476,6 +5508,7 @@ function NativeServerPage({
   onSessionExpired,
   refreshIntervalMs,
 }: {
+  drafts: ServerDrafts;
   server: ManagedServer;
   servers: ManagedServer[];
   csrfToken: string;
@@ -5531,6 +5564,7 @@ function NativeServerPage({
     try {
       const next = await getServerDetail(server.id, csrfToken, controller.signal);
       if (controller.signal.aborted || detailController.current !== controller) return;
+      if (next.id !== server.id) throw new Error("Received details for a different server.");
       setDetail(next);
       setError(null);
     } catch (requestError) {
@@ -6216,6 +6250,7 @@ function NativeServerPage({
         )}
         {tab === "console" && (
           <ConsolePanel
+            drafts={drafts}
             detail={detail}
             csrfToken={csrfToken}
             canManageServers={canManageServers}
@@ -6224,6 +6259,7 @@ function NativeServerPage({
         )}
         {tab === "settings" && detail.settings !== null && (
           <SettingsPanel
+            drafts={drafts}
             detail={{ ...detail, settings: detail.settings }}
             csrfToken={csrfToken}
             servers={servers}
@@ -8765,6 +8801,7 @@ export function ServersPage({
   canManageNetwork: boolean;
   onSessionExpired: () => void;
 }) {
+  const [drafts] = useState<ServerDrafts>(() => ({ commands: new Map(), settings: new Map() }));
   const [chooseGame, setChooseGame] = useState(false);
   const [creatingMinecraft, setCreatingMinecraft] = useState(false);
   const [creatingVRising, setCreatingVRising] = useState(false);
@@ -8890,6 +8927,8 @@ export function ServersPage({
       <>
         {selected.manager === "helix" ? (
           <NativeServerPage
+            key={selected.id}
+            drafts={drafts}
             server={selected}
             servers={servers}
             csrfToken={csrfToken}
@@ -8908,6 +8947,7 @@ export function ServersPage({
           />
         ) : (
           <ImportedServerPage
+            key={selected.id}
             server={selected}
             csrfToken={csrfToken}
             canManageServers={canManageServers}

@@ -41,7 +41,14 @@
 | Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-## What’s new in 1.15.0
+## What’s new in 1.15.1
+
+Switch between servers without carrying a command or Minecraft settings
+draft into another server. The console keeps its labels readable, and
+narrow Home widgets keep their editing controls within reach. Notifications
+disappear automatically. Open the bell menu to check progress or results.
+
+### Prism in 1.15.0
 
 **Prism** gives Home, Servers, Storage and Host a new layout. Keep your
 saved widgets, shortcuts, notes and colors.

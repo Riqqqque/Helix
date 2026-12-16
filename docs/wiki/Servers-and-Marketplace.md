@@ -198,6 +198,11 @@ the internet, and Advanced shows it as **Console: Loopback only**. Helix filters
 out the RCON connect and disconnect lines its own TPS sampling would add, and
 **Hide Helix status checks** (on by default) hides any that remain.
 
+The **Live updates** switch pauses or resumes the live view. The host keeps
+recording either way. If you switch servers with an unsent command, return
+to the original server’s Console to pick up the draft. Reloading the page
+or leaving Servers clears in-memory drafts.
+
 Console and Logs show colors like a terminal: ANSI colors from the server,
 Minecraft `§` color codes in command replies, and, for plain lines, warnings in
 yellow and errors and stack traces in red. Since 1.11.0, Minecraft servers send
@@ -212,7 +217,9 @@ number. Vanilla and most Fabric, Forge, and Quilt servers show a dash.
 Start, Stop, Restart, Back up now, Update, and Kill run as background jobs. A job
 keeps running if you close the page, and job records survive a broker restart. A
 job that was running when the broker stopped is reported as failed with the stage
-it had reached.
+it had reached. When the notification disappears, open the
+[bell menu](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#the-bell-menu)
+to check progress or review the result.
 
 ### What each action waits for
 
@@ -268,7 +275,9 @@ Flip a switch or edit a value, then choose **Save settings** to apply it on the
 next restart, or **Save & restart** to do both. The ordinary Restart button does
 not apply unsaved edits. Fields that need a restart are marked, and the page keeps
 a pending-restart state after you save. Controls are locked while saving, and the
-editor keeps unsaved drafts during background refreshes.
+editor keeps unsaved drafts during background refreshes. You can switch
+to another server and return to the original server’s Settings to continue
+editing. Save before leaving Servers or reloading the page.
 
 Helix protects saved settings against shutdown rewrites and checks the file
 values after startup. If a mod or startup script overwrites a setting, the job

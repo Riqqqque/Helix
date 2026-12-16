@@ -1,6 +1,6 @@
 import render from 'preact-render-to-string';
 import { describe, expect, it } from 'vitest';
-import { ServerConfigNotice, SettingsPanel, minecraftPvpUsesGameRule } from './servers';
+import { ConsolePanel, ServerConfigNotice, SettingsPanel, minecraftPvpUsesGameRule } from './servers';
 import { parseServerConfigChanges } from './control-api';
 import type { MinecraftSettings, NativeServerDetail } from './control-api';
 
@@ -13,6 +13,36 @@ const settings: MinecraftSettings = {
 };
 const detail = { id: 'helix:test', name: 'Survival', kind: 'minecraft', software: 'Paper', minecraftVersion: '1.21.1', settings, status: 'online' } as NativeServerDetail & { settings: MinecraftSettings };
 const props = { detail, csrfToken: 'test', servers: [], canManageServers: true, canManageNetwork: false, restartSuccessRevision: 0, onRestart: () => {}, onSaved: () => {}, onSessionExpired: () => {} };
+describe('draft isolation within Servers', () => {
+  const drafts = {
+    commands: new Map([[detail.id, 'unsent text']]),
+    settings: new Map([[detail.id, { ...settings, motd: 'edited greeting' }]]),
+  };
+
+  it('only restores console input on its originating server', () => {
+    const consoleFor = (id: string) => render(<ConsolePanel {...props} drafts={drafts}
+      detail={{ ...detail, id, consoleHistory: { persistent: true, retentionBytes: 512, retentionFiles: 1, scope: 'per_server' } }} />);
+    const other = consoleFor('helix:other');
+    expect(other).not.toContain('unsent text');
+    expect(other).toMatch(/type="submit" disabled/);
+    expect(consoleFor(detail.id)).toContain('value="unsent text"');
+  });
+
+  it('keeps settings edits separate and blocks saves over an updated revision', () => {
+    const other = render(<SettingsPanel {...props} drafts={drafts} detail={{ ...detail, id: 'helix:other' }} />);
+    expect(other).not.toContain('edited greeting');
+    expect(other).toContain('Settings match the saved file');
+    const restored = render(<SettingsPanel {...props} drafts={drafts} />);
+    expect(restored).toContain('value="edited greeting"');
+    expect(restored).toContain('Unsaved changes');
+    const changed = render(<SettingsPanel {...props} drafts={drafts}
+      detail={{ ...detail, settings: { ...settings, expectedRevision: 'b'.repeat(64) } }} />);
+    expect(changed).toContain('value="edited greeting"');
+    expect(changed).toContain('Server settings changed');
+    expect(changed).toMatch(/disabled[^>]*>Save settings/);
+  });
+});
+
 describe('Minecraft settings controls', () => {
   it('restores a configuration warning from server data after opening a fresh page', () => {
     const changed = { ...detail, configChanges: { state: 'changed' as const, files: ['world/serverconfig/ftbchunks-world.snbt'], limited: false } };

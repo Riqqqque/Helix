@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { StageText } from './hytale-sign-in';
 import { ApiError, getSystemOverview } from './api';
 import { OperationError } from './operation-error';
@@ -10,10 +10,15 @@ import {
   type ManagedServer,
 } from './control-api';
 import {
+  bindOperationJournal,
+  dismissOperationNotice,
   forgetResumableOperation,
+  markOperationUnavailable,
   OPERATION_CONTINUITY_EVENT,
+  operationStorageKey,
   readResumableOperations,
   updateResumableOperation,
+  visibleOperationNotices,
   type ResumableOperation,
 } from './operation-continuity';
 import type { DashboardData, DashboardResource as Resource, LoadPhase } from './dashboard-model';
@@ -484,14 +489,36 @@ function AccountMenu({ user, onLogout }: { user: AuthenticatedUser; onLogout: ()
   );
 }
 
+function useOperations(userId: string): ResumableOperation[] {
+  const [operations, setOperations] = useState<ResumableOperation[]>([]);
+  useEffect(() => {
+    const sync = (): void => setOperations(readResumableOperations());
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key === null || event.key === operationStorageKey(userId)) sync();
+    };
+    sync();
+    window.addEventListener(OPERATION_CONTINUITY_EVENT, sync);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(OPERATION_CONTINUITY_EVENT, sync);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [userId]);
+  return operations;
+}
+
 function NotificationsMenu({
   items,
+  userId,
 }: {
   items: ReadonlyArray<{ id: string; title: string; body: string; href: string }>;
+  userId: string;
 }) {
   const { open, setOpen, ref } = useTopbarMenu();
   const [, setTick] = useState(0);
   const visible = items.filter((item) => !isDismissed(item.id));
+  const operations = useOperations(userId);
+  const count = visible.length + operations.length;
   useEffect(() => {
     const refresh = (): void => setTick((value) => value + 1);
     window.addEventListener(DISMISSALS_CHANGED_EVENT, refresh);
@@ -503,7 +530,7 @@ function NotificationsMenu({
         class="icon-button"
         type="button"
         aria-expanded={open}
-        aria-label={visible.length === 0 ? 'Notifications' : `${visible.length} notifications`}
+        aria-label={count === 0 ? 'Notifications' : `${count} notifications`}
         onClick={() => setOpen((value) => !value)}
       >
         <Icon name="bell" />
@@ -511,7 +538,7 @@ function NotificationsMenu({
       {open && (
         <div class="notifications-menu" role="dialog" aria-label="Notifications">
           <h2>Notifications</h2>
-          {visible.length === 0 ? <p>No notices right now.</p> : visible.map((item) => (
+          {count === 0 ? <p>No notices right now.</p> : visible.map((item) => (
             <div class="notifications-item" key={item.id}>
               <div>
                 <strong>{item.title}</strong>
@@ -523,6 +550,7 @@ function NotificationsMenu({
               </button>
             </div>
           ))}
+          {operations.map(operation => <OperationItem key={operation.id} operation={operation} history />)}
         </div>
       )}
     </div>
@@ -621,7 +649,7 @@ function Topbar({
         <button type="button" class="icon-button quick-switch" onClick={openSwitch} aria-label="Quick switch" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k">
           <Icon name="search" size={17} /><span>Quick switch</span><kbd>Ctrl K</kbd>
         </button>
-        <NotificationsMenu items={notices} />
+        <NotificationsMenu key={user.id} userId={user.id} items={notices} />
         <button class="icon-button" type="button" disabled={manualRefresh} onClick={() => void refreshNow()} aria-label="Refresh dashboard" aria-busy={manualRefresh}>
           <Icon name="refresh" />
         </button>
@@ -659,24 +687,49 @@ function ServersModuleDisabled({ onEnable }: { onEnable: () => void }) {
   );
 }
 
+function OperationItem({ operation, history = false }: { operation: ResumableOperation; history?: boolean }) {
+  const active = operation.status === 'queued' || operation.status === 'running';
+  return (
+    <div class={`operation-continuity__item operation-continuity__item--${operation.status}`}>
+      <div>
+        <strong>{operation.label} · {operation.status}</strong>
+        {history && <small>{new Date(operation.createdAtUnixMs).toLocaleString()}</small>}
+        <span><StageText text={operation.stage} /></span>
+        {active && <progress max={100} value={operation.progressPercent}>{operation.progressPercent}%</progress>}
+        {operation.error !== null && <OperationError message={operation.error} />}
+      </div>
+      {(!history || !active) && (
+        <button class="icon-button" type="button"
+          aria-label={history ? `Remove ${operation.label} from notifications` : `Dismiss ${operation.label}`}
+          onClick={() => history ? forgetResumableOperation(operation.id) : dismissOperationNotice(operation.id)}>
+          <Icon name="close" size={14} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 function OperationContinuity({
+  userId,
   csrfToken,
   onRefresh,
   onSessionExpired,
 }: {
+  userId: string;
   csrfToken: string;
   onRefresh: () => Promise<void>;
   onSessionExpired: () => void;
 }) {
-  const [operations, setOperations] = useState<ResumableOperation[]>(readResumableOperations);
-  const [trackingError, setTrackingError] = useState<string | null>(null);
-  const completed = useRef(new Set<string>());
-
+  const operations = useOperations(userId);
+  const [trackingError, setTrackingError] = useState<{ id: string; message: string } | null>(null);
+  const [tick, setTick] = useState(0);
+  const visible = visibleOperationNotices(operations);
+  const nextExpiry = Math.min(...visible.map(item => item.noticeUntilUnixMs));
   useEffect(() => {
-    const sync = (): void => setOperations(readResumableOperations());
-    window.addEventListener(OPERATION_CONTINUITY_EVENT, sync);
-    return () => window.removeEventListener(OPERATION_CONTINUITY_EVENT, sync);
-  }, []);
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = window.setTimeout(() => setTick(value => value + 1), Math.max(0, nextExpiry - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [nextExpiry, tick]);
 
   const activeIds = operations
     .filter((item) => item.status === 'queued' || item.status === 'running')
@@ -694,23 +747,25 @@ function OperationContinuity({
       void Promise.allSettled(ids.map((id) => getJob(id, csrfToken, controller.signal))).then((results) => {
         if (controller.signal.aborted) return;
         let shouldRefresh = false;
-        let firstError: string | null = null;
-        for (const result of results) {
+        let firstError: { id: string; message: string } | null = null;
+        for (const [index, result] of results.entries()) {
+          const id = ids[index];
+          if (!id) continue;
           if (result.status === 'fulfilled') {
             updateResumableOperation(result.value);
-            if ((result.value.status === 'complete' || result.value.status === 'failed') && !completed.current.has(result.value.id)) {
-              completed.current.add(result.value.id);
-              shouldRefresh = true;
-            }
+            if (result.value.status === 'complete' || result.value.status === 'failed') shouldRefresh = true;
           } else if (isSessionError(result.reason)) {
             onSessionExpired();
             return;
+          } else if (result.reason instanceof ApiError && (result.reason.status === 404 ||
+            (result.reason.status === 400 && /does not exist|invalid job|job id/i.test(result.reason.message)))) {
+            markOperationUnavailable(id);
+            shouldRefresh = true;
           } else if (firstError === null) {
-            firstError = describeError(result.reason);
+            firstError = { id, message: describeError(result.reason) };
           }
         }
         setTrackingError(firstError);
-        setOperations(readResumableOperations());
         if (shouldRefresh) void onRefresh();
       }).finally(() => { inFlight = false; });
     };
@@ -721,37 +776,22 @@ function OperationContinuity({
     };
   }, [activeIds, csrfToken, onRefresh, onSessionExpired]);
 
-  if (operations.length === 0) return null;
+  if (visible.length === 0) return null;
   return (
     <aside class="operation-continuity" aria-label="Background operations" aria-live="polite">
       <div class="operation-continuity__head">
         <span><Icon name="performance" size={16} /><strong>Background activity</strong></span>
-        <small>Safe to refresh</small>
+        <small>Also in Notifications</small>
       </div>
-      {operations.map((operation) => (
-        <div class={`operation-continuity__item operation-continuity__item--${operation.status}`} key={operation.id}>
-          <div>
-            <strong>{operation.label}</strong>
-            <span><StageText text={operation.stage} /></span>
-            {(operation.status === 'queued' || operation.status === 'running') && (
-              <progress max={100} value={operation.progressPercent}>{operation.progressPercent}%</progress>
-            )}
-            {operation.error !== null && <OperationError message={operation.error} />}
-          </div>
-          {(operation.status === 'complete' || operation.status === 'failed') && (
-            <button class="icon-button" type="button" aria-label={`Dismiss ${operation.label}`} onClick={() => {
-              forgetResumableOperation(operation.id);
-              setOperations(readResumableOperations());
-            }}><Icon name="close" size={14} /></button>
-          )}
-        </div>
-      ))}
-      {trackingError !== null && <small class="operation-continuity__error">Status check delayed: {trackingError} Helix will retry; the action was not repeated.</small>}
+      {visible.map(operation => <OperationItem key={operation.id} operation={operation} />)}
+      {trackingError !== null && visible.some(item => item.id === trackingError.id && (item.status === 'queued' || item.status === 'running')) &&
+        <small class="operation-continuity__error">Status check delayed. {trackingError.message} Helix will check again without repeating the action.</small>}
     </aside>
   );
 }
 
 export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated, onLogout }: DashboardProps) {
+  useLayoutEffect(() => bindOperationJournal(user.id), [user.id]);
   const active = useActiveSection();
   const [theme, setTheme] = useState<ThemePreference>(readThemePreference);
   const dashboardPreferences = useDashboardPreferences(csrfToken, onSessionExpired);
@@ -847,7 +887,7 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
           </main>
         </div>
       </div>
-      <OperationContinuity csrfToken={csrfToken} onRefresh={data.refresh} onSessionExpired={onSessionExpired} />
+      <OperationContinuity key={user.id} userId={user.id} csrfToken={csrfToken} onRefresh={data.refresh} onSessionExpired={onSessionExpired} />
     </>
   );
 }
