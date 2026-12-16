@@ -2,18 +2,24 @@
 
 import http.cookiejar
 import base64
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import gzip
 import hashlib
 import ipaddress
 import json
 import re
 import math
 import os
+import shutil
 import stat as file_stat
+import subprocess
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 
 class HelixError(Exception):
@@ -28,6 +34,65 @@ class HelixError(Exception):
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise HelixError(code, "redirect_refused")
+
+
+_CHUNK = 1024 * 1024
+
+
+def _open_partial(path):
+    # Only append to private, regular, single-link checkpoints. Refuse to
+    # follow symlinks even when resuming into an existing destination folder.
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    if os.path.lexists(path) and not file_stat.S_ISREG(os.lstat(path).st_mode):
+        raise HelixError(None, "unsafe_backup_checkpoint")
+    fd = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        meta = os.fstat(fd)
+        if (not file_stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1
+                or not os.path.samestat(meta, os.lstat(path))
+                or (os.name == "posix" and (meta.st_uid != os.geteuid() or meta.st_mode & 0o077))):
+            raise HelixError(None, "unsafe_backup_checkpoint")
+        return os.fdopen(fd, "a+b")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _resume_backup(output, hashes, size):
+    # The lock is released on close, including after a process interruption.
+    hashes.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(hashes.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(hashes, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    output.seek(0)
+    offset = 0
+    while data := output.read(_CHUNK):
+        if (len(data) != min(_CHUNK, size - offset)
+                or hashes.read(32) != hashlib.sha256(data).digest()):
+            raise HelixError(None, "invalid_backup_checkpoint")
+        offset += len(data)
+    if hashes.read(1):
+        raise HelixError(None, "invalid_backup_checkpoint")
+    return offset
+
+
+def _verify_archive(output, zstd):
+    output.seek(0)
+    if zstd:
+        test = subprocess.run([zstd, "-q", "-t"], stdin=output, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=1800, check=False)
+        if test.returncode:
+            raise HelixError(None, "invalid_backup_archive")
+    else:
+        try:
+            with gzip.GzipFile(fileobj=output, mode="rb") as archive:
+                while archive.read(_CHUNK):
+                    pass
+        except (gzip.BadGzipFile, EOFError, zlib.error):
+            raise HelixError(None, "invalid_backup_archive") from None
 
 
 class HelixClient:
@@ -208,16 +273,110 @@ class HelixClient:
         size, revision = stat.get("size"), stat.get("revision")
         chunk = self.server_files(server_id, "download", path=path, offset=offset,
                                   length=length, expected_revision=revision)
+        return self._checked_chunk(chunk, size, revision, offset, length)
+
+    @staticmethod
+    def _checked_chunk(chunk, size, revision, offset, length):
         try:
             data = base64.b64decode(chunk["data_base64"], validate=True)
         except (KeyError, ValueError, TypeError):
             raise HelixError(200, "invalid_download_chunk") from None
-        if (not data or len(data) > length or chunk.get("offset") != offset
+        if (not data or len(data) > length
+                or any(type(chunk.get(k)) is not int for k in ("offset", "next_offset", "size"))
+                or chunk.get("offset") != offset
                 or chunk.get("next_offset") != offset + len(data) or offset + len(data) > size
                 or chunk.get("size") != size or chunk.get("revision") != revision
                 or chunk.get("sha256") != hashlib.sha256(data).hexdigest()):
             raise HelixError(200, "invalid_download_chunk")
         return data
+
+    def _backup_request(self, server_id, backup_id, action, **fields):
+        path = "/api/v1/servers/" + urllib.parse.quote(server_id, safe="")
+        return self.request("POST", path + "/backups/" + backup_id + "/download",
+                            {"action": action, **fields})
+
+    def _download_peer(self):
+        # The origin was validated at construction. Each connection owns its cookie jar.
+        peer = HelixClient(self.origin, allow_private_http=True, timeout=self.timeout)
+        peer._csrf = self._csrf
+        for cookie in self._cookies:
+            peer._cookies.set_cookie(copy.copy(cookie))
+        return peer
+
+    def _backup_chunks(self, server_id, backup_id, size, revision, offset):
+        def fetch(client, start):
+            length = min(_CHUNK, size - start)
+            chunk = client._backup_request(server_id, backup_id, "download", offset=start,
+                                           length=length, expected_revision=revision)
+            data = self._checked_chunk(chunk, size, revision, start, length)
+            if len(data) != length or chunk.get("eof") is not (start + length == size):
+                raise HelixError(200, "invalid_download_chunk")
+            return data, bytes.fromhex(chunk["sha256"])
+
+        # One request here and one on an isolated peer. Never queue a whole archive.
+        peer = self._download_peer()
+        try:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                for start in range(offset, size, 2 * _CHUNK):
+                    nxt = start + _CHUNK
+                    other = worker.submit(fetch, peer, nxt) if nxt < size else None
+                    yield fetch(self, start)
+                    if other is not None:
+                        yield other.result()
+        except HelixError as error:
+            if error.status == 401:
+                self.close()
+            raise
+        finally:
+            peer.close()
+
+    def download_backup(self, server_id, backup_id, destination, *, max_bytes=64 * 1024**3):
+        """Export the exact archive to a new file in a trusted private directory.
+
+        Repeat with the same arguments after a network interruption to resume.
+        Hidden .part and .sha256 files belong together. A changed revision starts
+        a fresh pair. Keep the private server definition separately for recovery.
+        """
+        if not isinstance(backup_id, str) or not re.fullmatch(r"[0-9]{10,20}", backup_id):
+            raise ValueError("Invalid backup ID")
+        destination = os.path.abspath(destination)
+        if os.path.lexists(destination):
+            raise FileExistsError(destination)
+        stat = self._backup_request(server_id, backup_id, "stat")
+        if (not isinstance(stat, dict) or stat.get("kind") != "file"
+                or not isinstance(stat.get("revision"), str) or not stat["revision"]
+                or stat.get("path") not in (backup_id + ".tar.gz", backup_id + ".tar.zst")):
+            raise HelixError(200, "invalid_file_metadata")
+        size, revision = stat.get("size"), stat["revision"]
+        if type(size) is not int or not 0 < size <= max_bytes:
+            raise HelixError(200, "download_size_limit")
+        zstd = None
+        if stat["path"].endswith(".zst"):
+            zstd = shutil.which("zstd")
+            if not zstd or not os.path.isabs(zstd):
+                raise HelixError(None, "zstd_required_for_verification")
+        key = json.dumps([self.origin, server_id, stat["path"], size, revision, destination])
+        prefix = ".helix-" + hashlib.sha256(key.encode()).hexdigest()
+        staged = os.path.join(os.path.dirname(destination), prefix + ".part")
+        ledger = staged + ".sha256"
+        with _open_partial(ledger) as hashes, _open_partial(staged) as output:
+            offset = _resume_backup(output, hashes, size)
+            for data, digest in self._backup_chunks(server_id, backup_id, size, revision, offset):
+                output.write(data)
+                hashes.write(digest)
+            output.flush()
+            hashes.flush()
+            os.fsync(output.fileno())
+            _verify_archive(output, zstd)
+            if self._backup_request(server_id, backup_id, "stat") != stat:
+                raise HelixError(200, "file_revision_conflict")
+            meta = os.fstat(output.fileno())
+            if meta.st_size != size or meta.st_nlink != 1 or not os.path.samestat(meta, os.lstat(staged)):
+                raise HelixError(None, "invalid_backup_checkpoint")
+            os.link(staged, destination)
+        os.unlink(staged)
+        os.unlink(ledger)
+        return destination
 
     def download_file(self, server_id, path, destination, *, max_bytes=8 * 1024**3):
         """Write a new local file atomically; never overwrite an existing destination."""
@@ -442,6 +601,13 @@ class HelixTokenClient(HelixClient):
 
     def server_files(self, server_id, action, **fields):
         return self.execute("server_files", instance_id=server_id, request={"action": action, **fields})
+
+    def _backup_request(self, server_id, backup_id, action, **fields):
+        return self.execute("server_backup_download", instance_id=server_id, backup_id=backup_id,
+                            request={"action": action, **fields})
+
+    def _download_peer(self):
+        return HelixTokenClient(self.origin, self._api_token, timeout=self.timeout)
 
     def server_action(self, server_id, action):
         return self.execute("server_action", instance_id=server_id, action=action)

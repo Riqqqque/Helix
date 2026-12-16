@@ -41,6 +41,20 @@ describe('staged changes and the trash window', () => {
     expect(() => parsePendingChanges({ changes: [{ path: 'a', kind: 'move', size: 0, replaces_existing: false, staged_at_unix_ms: 1 }] })).toThrow();
   });
 
+  it('keeps each archive format independent of the current compression choice', () => {
+    const entry = { id: '1787799939240', size_bytes: 128, created_at_unix_ms: 1787799939240, definition_present: true };
+    const raw = {
+      instance_id: 'helix:a', backups: [entry, { ...entry, id: '1787799939241', compression: 'zstd' }],
+      trash: [], trash_policy: { note: 'Kept until deleted.' },
+      policy: { keep_count: 0, keep_days: 0, note: 'Keep all', compression: 'zstd', zstd_available: true },
+    };
+    const catalog = parseBackupCatalog(raw);
+    expect(catalog.backups.map(row => row.compression)).toEqual(['gzip', 'zstd']);
+    expect(catalog.policy).toMatchObject({ compression: 'zstd', zstdAvailable: true });
+    expect(parseBackupCatalog({ ...raw, policy: null }).policy).toMatchObject({ compression: 'gzip', zstdAvailable: false });
+    expect(() => parseBackupCatalog({ ...raw, policy: { ...raw.policy, compression: 'xz' } })).toThrow();
+  });
+
   it('reads the trash window, falling back for older brokers', () => {
     const base = { instance_id: 'helix:a', backups: [], trash: [], policy: null };
     const current = parseBackupCatalog({

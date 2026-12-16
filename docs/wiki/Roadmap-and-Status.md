@@ -23,11 +23,25 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
-## Changes in the 1.15.1 source
+## Changes in the 1.16.0 source
 
 The [latest published release](https://github.com/Riqqqque/Helix/releases/latest) determines what
 the standard installer fetches. The source tree can be ahead of that tag.
 Check the installed version before relying on these features.
+
+- [Modpack updates](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#updating-a-modpack)
+  check the target server and protect the safety backup while validating
+  startup. Helix skips the client-only Euphoria Patcher mod in server packs.
+- [Game backups](https://github.com/Riqqqque/Helix/wiki/Backups) can use
+  Zstandard per server. Gzip remains the default. Check off-drive copies
+  and recovery tools before switching.
+- Minecraft world saving resumes before archive verification. Restore
+  extracts files before stopping the game and keeps the original folder
+  available for rollback.
+- The [Python clients](https://github.com/Riqqqque/Helix/wiki/Backups#download-a-backup)
+  can resume interrupted archive downloads and verify the finished file.
+
+### Prism fixes in 1.15.1
 
 - Switching servers keeps unsent commands and unsaved Minecraft settings
   with their original server.
@@ -62,6 +76,7 @@ Check the installed version before relying on these features.
 
 | Release | Highlights |
 | --- | --- |
+| 1.16.0 | Modpack update safeguards, per-server compression, staged restores and resumable downloads |
 | 1.15.1 | Separate drafts per server, console and Home layout fixes, and timed notifications |
 | 1.15.0 | Prism dashboard, Quick switch, Home summary, expanded notes and server CPU charts |
 | 1.14.1 | [Updater fix](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates) for “No such image” during rollback preparation |

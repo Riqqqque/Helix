@@ -438,13 +438,13 @@ Back up first and start the game manually after installation.
 | Method | Path | Capability | Body or query | Does |
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/servers/{instance_id}/backups` | `games.view` | | Backups, trash, keep rules and trash rules |
-| `POST` | `/api/v1/servers/{instance_id}/backups/{backup_id}/download` | `games.backups.manage` | `{"action":"stat"}`, or `{"action":"download","offset":N,"length":N,"expected_revision":"..."}` with `length` up to 1 MiB | Exports the backup archive in chunks. Two requests at a time |
-| `POST` | `/api/v1/servers/{instance_id}/backups/{backup_id}/restore` | `games.backups.manage` | No body | Job: stops the server, takes a safety backup, restores, and starts it again if it was running |
+| `POST` | `/api/v1/servers/{instance_id}/backups/{backup_id}/download` | `games.backups.manage` | `{"action":"stat"}`, or `{"action":"download","offset":N,"length":N,"expected_revision":"..."}` with `length` up to 1 MiB | Exports the original archive in chunks. Use the extension from `stat.path` (`.tar.gz` or `.tar.zst`). Two requests at a time |
+| `POST` | `/api/v1/servers/{instance_id}/backups/{backup_id}/restore` | `games.backups.manage` | No body | Prepares the restore first, stops the game if running, backs up the current files and swaps folders. A previously running game starts again |
 | `DELETE` | `/api/v1/servers/{instance_id}/backups/{backup_id}` | `games.backups.manage` | No body | Moves a backup to the backup trash |
 | `POST` | `/api/v1/servers/{instance_id}/backups/trash/{trash_id}/restore` | `games.backups.manage` | No body | Takes a backup back out of the trash |
 | `DELETE` | `/api/v1/servers/{instance_id}/backups/trash/{trash_id}` | `games.backups.manage` | No body | Deletes one trashed backup forever |
 | `POST` | `/api/v1/servers/{instance_id}/backups/trash/purge` | `games.backups.manage` | `older_than_days` (0–3650; 0 empties the trash) | Deletes trashed backups deleted more than that many days ago |
-| `PUT` | `/api/v1/servers/{instance_id}/backup-policy` | `games.backups.manage` | `keep_count` (0–50), `keep_days` (0–365), optional `trash_days` (0–365) | Saves keep rules and the trash rule, then applies them |
+| `PUT` | `/api/v1/servers/{instance_id}/backup-policy` | `games.backups.manage` | `keep_count` (0–50), `keep_days` (0–365), optional `trash_days` (0–365) and `compression` (`gzip` or `zstd`) | Omit `compression` to keep the current format. A format-only change skips cleanup. Check `policy.zstd_available` before selecting Zstandard |
 | `POST` | `/api/v1/servers/{instance_id}/backup-policy` | `games.backups.manage` | No body | Applies the saved keep rules now |
 
 The backup list fields and the download protocol are in

@@ -193,9 +193,11 @@ Helix refuses to use it. See
 
 ### Risky changes take a backup first
 
-Server software updates, modpack updates, restores, copies between servers, and
-deploys take a full backup first and restore it automatically if the server does
-not come back.
+Software changes, [modpack updates](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#updating-a-modpack),
+restores and copies between servers can create safety backups. For staged
+deploys, check the backup option before proceeding. If startup fails, review
+the job result to see whether recovery completed. Keep the backup and any
+reported recovery folders until you have checked the server and its data.
 
 ## Audit logs
 

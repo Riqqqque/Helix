@@ -234,24 +234,24 @@ the flag and start the server again.
 | Operation | Permission | Fields | Notes |
 | --- | --- | --- | --- |
 | `list_backups` | `backups.read` | none | Backups, trash, keep rules and trash rules (see below) |
-| `server_backup_download` | `backups.read` | `backup_id`, `request`: `{"action":"stat"}` or `{"action":"download","offset":N,"length":N,"expected_revision":"..."}` | Exports the exact `.tar.gz` archive in chunks of up to 1 MiB |
+| `server_backup_download` | `backups.read` | `backup_id`, `request`: `{"action":"stat"}` or `{"action":"download","offset":N,"length":N,"expected_revision":"..."}` | Exports the original `.tar.gz` or `.tar.zst` archive in chunks of up to 1 MiB |
 | `server_action` with `backup` | `backups.write` | `action: "backup"` | A job. See [Backup modes](#backup-modes) |
 | `restore_backup` | `backups.write` | `backup_id` | A job. Stops the server, takes a safety backup, restores, and starts it again if it was running |
 | `trash_backup` | `backups.write` | `backup_id` | Moves a backup to this server's backup trash |
 | `restore_trashed_backup` | `backups.write` | `trash_id` | Undoes a deletion |
 | `purge_backup_trash` | `backups.write` | `trash_id` | Deletes one trashed backup forever |
 | `purge_backup_trash_older_than` | `backups.write` | `days` (0–3650) | Deletes every trashed backup deleted more than `days` ago. `0` empties the trash. Returns `purged`, `purged_bytes`, `older_than_days` |
-| `set_backup_policy` | `backups.write` | `keep_count` (0–50), `keep_days` (0–365), optional `trash_days` (0–365) | `0` means no limit for keep rules. Applies the rules at once and returns the catalog with `retention_trashed` and `trash_emptied` |
+| `set_backup_policy` | `backups.write` | `keep_count` (0–50), `keep_days` (0–365), optional `trash_days` (0–365) and `compression` (`gzip` or `zstd`) | `0` means no limit for keep rules. Returns the catalog. Changing only compression leaves retention alone. Other saves apply the rules immediately. |
 | `prune_backups` | `backups.write` | none | Applies the saved keep rules now |
 
 `list_backups` returns:
 
 | Field | Contents |
 | --- | --- |
-| `backups[]` | `id`, `created_at_unix_ms`, `size_bytes`, `definition_present`, newest first. Up to 2,048, with `backups_truncated` |
+| `backups[]` | `id`, `created_at_unix_ms`, `size_bytes`, `compression`, `definition_present`, newest first. Up to 2,048, with `backups_truncated` |
 | `trash[]` | `trash_id`, `backup_id`, `trashed_at_unix_ms`, `created_at_unix_ms`, `undo_available`, `purge_eligible_at_unix_ms`, `automatic_purge_enabled`, `size_bytes` |
 | `trash_policy` | `purge_after_days`, `server_setting` (null when the server follows the host default), `host_default_days`, `automatic_purge_enabled`, `note` |
-| `policy` | `keep_count`, `keep_days`, `keep_count_max` (50), `keep_days_max` (365), `note` |
+| `policy` | `keep_count`, `keep_days`, `keep_count_max` (50), `keep_days_max` (365), `compression`, `zstd_available`, `note` |
 
 Keep rules move extra backups to the trash; they never delete them. The trash
 then empties itself: trashed backups are deleted for good after `trash_days`

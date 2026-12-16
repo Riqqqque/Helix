@@ -1,4 +1,5 @@
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -76,7 +77,7 @@ with open('/probe-api.log','w') as log:
             (root / 'state' / (identity+'.json')).write_text(json.dumps(manifest))
             backup_dir = root / 'backups' / identity
             backup_dir.mkdir()
-            (backup_dir / '1787799939239.tar.gz').write_bytes(b'fixture archive')
+            (backup_dir / '1787799939239.tar.gz').write_bytes(gzip.compress(b'fixture archive'))
         environment = {**os.environ,'HELIX_PRIVD_SOCKET':str(root / 'socket/privd.sock')}
         daemon = subprocess.Popen(runner + ['/tmp/helixd','--config',str(config)],env=environment,stdout=log,stderr=log)
         processes.append(daemon)
@@ -93,8 +94,24 @@ with open('/probe-api.log','w') as log:
         client.request('POST','/api/v1/setup/owner',{'bootstrapToken':tokens[0],'loginName':'integration.test','displayName':'Integration Test','password':password})
         client.login('integration.test',password)
         assert client.request('GET','/api/v1/openapi.json') == json.loads(Path('/build/docs/openapi.json').read_text())
+        policy_path = '/api/v1/servers/' + ids[0] + '/backup-policy'
+        policy = {'keep_count': 0, 'keep_days': 0}
+        initial = client.request('PUT', policy_path, policy)
+        assert initial['policy']['compression'] == 'gzip'
+        if initial['policy']['zstd_available']:
+            selected = client.request('PUT', policy_path, {**policy, 'compression': 'zstd'})
+            assert selected['policy']['compression'] == 'zstd'
+            assert client.request('PUT', policy_path, policy)['policy']['compression'] == 'zstd'
+            compressed = subprocess.check_output(['/usr/bin/zstd', '-q', '-c'], input=b'archive')
+            (root / 'backups' / ids[0].split(':')[1] / '1787799939241.tar.zst').write_bytes(compressed)
+            client.download_backup(ids[0], '1787799939241', '/probe-backup.tar.zst')
+            assert Path('/probe-backup.tar.zst').read_bytes() == compressed
         local = Path('/probe-source.bin')
         local.write_bytes(bytes(range(256))*5000)  # Multi-chunk transfer, not a tiny single-write shortcut.
+        large = gzip.compress(local.read_bytes(), compresslevel=0)
+        (root / 'backups' / ids[0].split(':')[1] / '1787799939240.tar.gz').write_bytes(large)
+        client.download_backup(ids[0], '1787799939240', '/probe-backup.tar.gz')
+        assert Path('/probe-backup.tar.gz').read_bytes() == large
         for index, server_id in enumerate(ids):
             cap = client.server_capabilities(server_id)
             assert cap['files'] is True and cap['console_commands'] == (index < 3)
@@ -113,7 +130,7 @@ with open('/probe-api.log','w') as log:
             backup_path = '/api/v1/servers/'+server_id+'/backups/1787799939239/download'
             stat = client.request('POST',backup_path,{'action':'stat'})
             chunk = client.request('POST',backup_path,{'action':'download','offset':0,'length':1024,'expected_revision':stat['revision']})
-            assert base64.b64decode(chunk['data_base64'])==b'fixture archive'
+            assert gzip.decompress(base64.b64decode(chunk['data_base64']))==b'fixture archive'
         client.transfer_file(ids[0],'assets/plugin.bin',ids[1],'assets/copy.bin')
         valheim_path = '/api/v1/servers/' + ids[4] + '/valheim'
         valheim = client.request('POST', valheim_path, {'action': 'status'})
@@ -130,12 +147,15 @@ with open('/probe-api.log','w') as log:
         expect_failure(lambda:client.server_files(ids[1],'upload_status',upload_id=started['upload_id']))
         client.server_files(ids[0],'upload_abort',upload_id=started['upload_id'])
         expect_failure(lambda:client.server_files('amp:unrelated','read',path='config.txt'))
-        issued=client.request('POST','/api/v1/auth/server-tokens',{'name':'smoke','servers':[ids[0]],'permissions':['view','files.read','files.write'],'expires_in_days':1})
+        issued=client.request('POST','/api/v1/auth/server-tokens',{'name':'smoke','servers':[ids[0]],'permissions':['view','files.read','files.write','backups.read'],'expires_in_days':1})
         scoped=HelixTokenClient('http://127.0.0.1:8080',issued['token'])
         assert scoped.server_capabilities(ids[0])['files'] is True
         scoped.upload_file(ids[0],local,'scoped.bin')
         scoped.download_file(ids[0],'scoped.bin','/probe-scoped-download')
         assert Path('/probe-scoped-download').read_bytes()==local.read_bytes()
+        scoped.download_backup(ids[0], '1787799939240', '/probe-scoped-backup.tar.gz')
+        assert Path('/probe-scoped-backup.tar.gz').read_bytes() == large
+        expect_failure(lambda:scoped.download_backup(ids[1],'1787799939239','/probe-forbidden.tar.gz'),403)
         expect_failure(lambda:scoped.server_capabilities(ids[1]),403)
         expect_failure(lambda:scoped.server_action(ids[0],'kill'),403)
         expect_failure(lambda:scoped.execute('host_inventory'),403)

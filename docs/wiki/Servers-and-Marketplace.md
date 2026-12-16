@@ -528,6 +528,11 @@ CurseForge pack. A modpack is never dropped onto an existing world.
   can take several minutes; Helix waits up to 20 minutes and shows the latest
   startup output if the game port never opens.
 
+Helix skips the client-only Euphoria Patcher mod when preparing CurseForge
+server packs for installation or update. This addresses a dedicated server startup
+failure with ATM10SKY 2.5.0 on NeoForge for Minecraft 1.21.1. Players can
+keep Euphoria Patcher on their clients.
+
 ### Updating a modpack
 
 When you open a modpack server, Helix checks its Modrinth or CurseForge project
@@ -535,17 +540,25 @@ for a newer stable release on the same Minecraft version and loader. If there is
 one, the banner offers **Back up and update**. Helix never updates a pack on its
 own.
 
-Helix downloads and verifies the whole new release in a separate folder, stops
-the server, and makes a full backup. It replaces only files that belong to the
-pack. Worlds, player data, `server.properties`, allowlists, operator lists,
-icons, logs, and locally edited configuration stay. A mod or loader JAR you
-replaced yourself stops the update with an explanation instead of being
-overwritten. Helix then starts the server and waits up to 20 minutes for it to
-answer. If it does not, Helix restores the whole backup and the previous running
-state.
+1. Helix downloads and verifies the new release in a separate folder. It
+   checks the target server’s identity and stops the game if it is running.
+2. Helix takes a full safety backup before replacing pack files. It preserves
+   worlds, player data, `server.properties`, allowlists, operator lists,
+   icons and locally edited configuration. If you replaced a managed mod or
+   loader JAR yourself, the update stops and reports the conflict.
+3. Helix protects the safety backup while it starts the updated server and
+   waits up to 20 minutes for readiness. It checks that the game stays running
+   and answers a second status request. After both checks pass, a server
+   that was stopped before the update returns to that state.
 
-Moving a pack to another Minecraft version or loader is a migration, not an
-update. Create a separate server for that.
+If startup fails, Helix attempts to restore the full backup and the previous
+running state. Read the job result in the **bell menu**. If it reports
+incomplete recovery, keep the safety backup and recovery files. Check the
+reported error before starting the server or retrying the update.
+
+Upgrading Helix leaves installed modpacks unchanged. To retry a failed update
+after a confirmed rollback, choose **Back up and update** again. Create a
+separate server when moving to another Minecraft version or loader.
 
 ## Imported AMP servers
 

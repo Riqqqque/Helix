@@ -10,6 +10,14 @@ use std::{io, path::PathBuf};
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackupCompression {
+    #[default]
+    Gzip,
+    Zstd,
+}
+
 pub const MAX_REQUEST_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_FILE_UPLOAD_CHUNK_BYTES: usize = 2 * 1024 * 1024;
@@ -300,6 +308,8 @@ pub enum BrokerRequest {
         keep_days: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trash_days: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compression: Option<BackupCompression>,
     },
     PurgeBackupTrashOlderThan {
         instance_id: String,

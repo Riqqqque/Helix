@@ -1,6 +1,6 @@
 # Backups
 
-Every Helix-managed server has full local backups: one `.tar.gz` archive of the
+Each Helix-managed server backup includes one `.tar.gz` or `.tar.zst` archive of the
 server folder plus a small definition file that lets Helix restore it. This page
 covers making backups, what goes into them, restoring, downloading, the keep
 rules, and the backup trash.
@@ -48,8 +48,8 @@ the server's private console (RCON on the host's loopback address).
 2. `save-all flush` writes everything in memory to disk. Helix waits up to two
    minutes for the reply.
 3. Helix archives the server folder while players keep playing.
-4. `save-on` turns autosave back on. Helix always sends it, even if the archive
-   failed, and retries up to five times because a busy server can miss one
+4. `save-on` turns autosave back on before verification. Helix sends it even if capture
+   failed, with up to five attempts because a busy server can miss one
    request.
 
 Files such as plugin data or logs may change while they are read. In a live
@@ -91,21 +91,28 @@ followed.
 
 ## Compression and checks
 
-When `pigz` is installed on the host (`/usr/bin/pigz`), Helix compresses with it
-on half of the CPU cores, at most 8, leaving the rest for the games. Without
-`pigz`, Helix uses ordinary single-threaded `gzip`. To get parallel compression
-on Debian or Ubuntu:
+Open **Backups → Backup settings → New archives** and choose a format.
+Save the settings to apply it to future backups for this server. Old archives
+keep their format. Each backup stands on its own and includes all the files
+listed above, even when only one file changed.
 
-```bash
-sudo apt install pigz
-```
+| Format | When to choose it |
+| --- | --- |
+| Gzip (`.tar.gz`, default) | Existing tools expect gzip. Helix uses `pigz` on up to half the host cores, capped at eight, or ordinary gzip if pigz is missing. |
+| Zstandard (`.tar.zst`) | You want faster compression and extraction. Helix uses level 3 with two compression workers and a frame checksum. Install `zstd` on the host and any recovery machine. |
 
-Either way the archive is an ordinary `.tar.gz` that `tar` and `gzip` read.
+Before switching, make sure off-drive copy scripts include **both extensions**
+and each matching private `.json` file. A gzip-only filter silently misses
+Zstandard backups. Keep `zstd` available while any Zstandard backups remain,
+including those in the trash. Older Helix versions only understand gzip.
 
-Helix writes the archive to a `.tar.gz.partial` file first. When it is complete,
-Helix tests the whole archive (`pigz --test` or `gzip --test`). Only an archive
-that passes is renamed into place and listed. A failed or timed-out backup leaves
-nothing behind. A single backup may run for up to 30 minutes.
+Helix captures the archive in a private temporary file. For ordinary backups,
+it resumes Minecraft saving or restarts a previously running game as soon as
+capture ends. Then it checks the entire compressed stream, syncs the archive
+and definition to disk and publishes the archive. A failed check leaves the
+previous backups intact. Restore and upgrade operations wait for a verified
+safety backup before replacing files. A compression check cannot establish
+that a game will start. Test a restore on a separate server periodically.
 
 ## Where backups live
 
@@ -115,12 +122,12 @@ sets it to `/srv/helix/backups`:
 ```text
 /srv/helix/backups/
   <server-id>/
-    <created-unix-ms>.tar.gz     the archive
+    <created-unix-ms>.tar.gz     or .tar.zst
     <created-unix-ms>.json       the server definition at backup time
   .trash/
     <server-id>/
       <trash-id>/                one deleted backup
-        <created-unix-ms>.tar.gz
+        <created-unix-ms>.tar.gz     or .tar.zst
         <created-unix-ms>.json
         trash.json               when it was deleted
 ```
@@ -139,23 +146,21 @@ servers unless you point `backup_root` somewhere else.
 Choose **Restore** on a backup and confirm. Restore runs as a job that waits in
 line behind other work on the server.
 
-1. Helix checks that the backup belongs to this server.
-2. A running server is stopped.
-3. Helix makes a **safety backup** of the current files. If that fails, nothing
-   is restored and the server is started again if it was running.
-4. The current folder is moved aside, and the archive is extracted into a fresh
-   folder with the server's own file owner.
-5. Helix's record of the server (software, version, build, and settings) is taken
-   from the backup's definition file.
-6. A server that was running is started and Helix waits until it is ready.
-
-If any step after the move fails, Helix puts the previous folder back and starts
-the server again if it was running. The safety backup appears in the Backups list
-like any other backup.
-
-Restore also discards any staged file changes for the server, because they were
-made against files that no longer exist. See
-[Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes).
+1. Helix checks the server identity and extracts the selected archive into a
+   private recovery folder while the current server is still available.
+   Leave room for the extracted files and a new safety backup.
+2. Helix stops a running server and creates a verified safety backup of its
+   current files. A failure here leaves the original files in place.
+3. Helix temporarily sets aside pending edits, swaps the two directories in
+   one filesystem operation, and restores the matching server definition.
+   It keeps your current compression choice for future backups.
+4. If the server was running, Helix starts it and waits for readiness.
+   A failed start triggers rollback of the files, definition and pending edits.
+   If rollback itself fails, keep the recovery folders and check the error
+   before retrying.
+5. A successful restore leaves the original folder in recovery and removes
+   obsolete staged edits from the previous server state. See
+   [Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes).
 
 ## Download a backup
 
@@ -176,15 +181,24 @@ Then download it in chunks of up to 1 MiB, passing the revision from `stat`:
 {"action":"download","offset":0,"length":1048576,"expected_revision":"REVISION"}
 ```
 
-Repeat with the returned `next_offset` until the end of the file. You get the
-exact `.tar.gz`, not the `.json` definition, so note the server's software and
-version with your copy. See the
-[Automation API](https://github.com/Riqqqque/Helix/wiki/Automation-API) for token
-requests.
+Repeat with the returned `next_offset` until the end of the file. The
+`stat` response includes the archive filename in `path`. Use that extension
+when saving the file. The private definition stays on the host and must be
+backed up separately for a full Helix restore.
+
+Both Python clients in `examples/integrations/helix_client.py` provide
+`client.download_backup(server_id, backup_id, destination)`. Choose a new
+file in a private folder. The client checks each chunk against its SHA-256
+digest, pins the revision, and verifies the complete compressed stream before
+publishing the file. Zstandard downloads require the `zstd` command.
+After a network interruption, repeat the call with the same arguments to
+resume. Keep the hidden partial and checksum files together. The client
+refuses to overwrite a finished file. See the
+[Automation API](https://github.com/Riqqqque/Helix/wiki/Automation-API).
 
 ## Keep rules
 
-The **Automatic cleanup** form on the Backups tab sets three rules per server:
+The **Backup settings** form on the Backups tab sets three rules per server:
 
 | Field | Range | Meaning |
 | --- | --- | --- |
@@ -195,8 +209,8 @@ The **Automatic cleanup** form on the Backups tab sets three rules per server:
 With both keep limits set, Helix keeps the newest backups up to the count and
 moves anything over the age limit to the trash.
 
-Keep rules run after every backup and when you choose **Save cleanup rules** or
-**Apply rules now**. The backup that just finished is never moved. Keep rules
+Keep rules run after every backup and when you choose **Save backup settings** or
+**Apply rules now**. Changing only the format skips cleanup. The backup that just finished is never moved. Keep rules
 only move backups to the trash; they never delete one.
 
 ## The backup trash

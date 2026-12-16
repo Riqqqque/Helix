@@ -41,14 +41,22 @@
 | Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-## What’s new in 1.15.1
+## What’s new in 1.16.0
 
-Switch between servers without carrying a command or Minecraft settings
-draft into another server. The console keeps its labels readable, and
-narrow Home widgets keep their editing controls within reach. Notifications
-disappear automatically. Open the bell menu to check progress or results.
+[Modpack updates](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#updating-a-modpack)
+keep the safety backup protected while Helix checks startup. Helix also
+skips the client-only Euphoria Patcher mod when preparing server packs.
+Upgrading Helix leaves your installed game versions alone.
 
-### Prism in 1.15.0
+Choose [Zstandard or gzip](https://github.com/Riqqqque/Helix/wiki/Backups#compression-and-checks)
+for each game server. Minecraft can resume saving while Helix checks the
+archive. Restore unpacks the selected files before stopping the game, so a
+broken archive can be caught while players are still connected.
+
+Gzip remains the default. Before enabling Zstandard, check that your off-drive
+copies include `.tar.zst` files and the matching private `.json` definitions.
+
+### Prism dashboard
 
 **Prism** gives Home, Servers, Storage and Host a new layout. Keep your
 saved widgets, shortcuts, notes and colors.

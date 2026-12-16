@@ -4,6 +4,37 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.16.0 - 2026-12-15
+
+### Minecraft modpacks
+
+- Helix skips the client-only Euphoria Patcher mod when preparing CurseForge
+  server packs for installation or update. This addresses a startup failure with
+  ATM10SKY 2.5.0 on NeoForge for Minecraft 1.21.1.
+- Helix checks the target server’s identity and protects the safety backup
+  during startup validation. If rollback cannot finish safely, the job
+  reports what needs attention.
+- Upgrading Helix leaves installed packs unchanged. When you are ready to
+  retry, choose **Back up and update** on the server.
+
+### Game server backups
+
+- Choose **Backups → Backup settings → New archives** to use Zstandard for
+  a server. Gzip remains the default. Each backup is a full archive, and
+  switching formats leaves existing backups and their retention rules alone.
+- **Before enabling Zstandard**, install `zstd` on the host and on machines
+  you use for recovery. Make sure off-drive copies include both `.tar.gz`
+  and `.tar.zst` archives with their matching private `.json` definitions.
+- Minecraft world saving resumes when capture finishes. For an ordinary
+  backup that requires a stop, Helix restarts the game before checking the
+  archive. Only verified archives appear in the list.
+- Restore extracts the chosen backup into a private directory before stopping
+  the server. Helix takes a safety backup before swapping folders. A failed
+  start triggers rollback of the original files, definition and staged edits.
+- The Python clients can resume interrupted archive downloads. They check
+  every chunk, verify the full compressed file and refuse to overwrite an
+  existing download.
+
 ## 1.15.1 - 2026-12-15
 
 ### Prism fixes

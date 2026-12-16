@@ -33,13 +33,22 @@
 
 ## Which version do I have?
 
-This wiki tracks the **1.15.1 source**. The installer normally downloads the
+This wiki tracks the **1.16.0 source**. The installer normally downloads the
 [latest published release](https://github.com/Riqqqque/Helix/releases/latest). A change can appear in the
 source and the wiki before your installation has it. Compare the version on
 your host with [release history](https://github.com/Riqqqque/Helix/wiki/Roadmap-and-Status) before following a
 new procedure.
 
-### In the 1.15.1 source
+### In the 1.16.0 source
+
+- [Modpack updates](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#updating-a-modpack)
+  protect the safety backup during startup checks. Helix skips Euphoria
+  Patcher when preparing server packs. Players can keep it on their clients.
+- Choose [Zstandard or gzip for each server](https://github.com/Riqqqque/Helix/wiki/Backups#compression-and-checks).
+  Restore prepares the files before stopping the game, then takes a safety
+  backup and swaps in the restored files.
+
+### Earlier changes
 
 - Use [Quick switch](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#quick-switch)
   to find a page or game server. The Prism dashboard also puts host readings

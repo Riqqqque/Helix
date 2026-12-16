@@ -4,15 +4,15 @@ use crate::files::{
     prune_uploads, upload_lock_error, validate_name,
 };
 use helix_privd::{
-    CURSEFORGE_API_KEY_REQUIRED, CURSEFORGE_CDN_BLOCKED, CURSEFORGE_KEY_REJECTED,
-    CURSEFORGE_RATE_LIMITED, CustomMinecraftJarSpec, ExtraPortSpec, FileUploadPurpose,
-    GameCreateSpec, GameKind, GamePortPolicySpec, GamePortRangeSpec, MAX_CONCURRENT_FILE_UPLOADS,
-    MAX_CUSTOM_JAR_UPLOAD_BYTES, MAX_FILE_UPLOAD_CHUNK_BYTES, MAX_MINECRAFT_VERSION_CATALOG,
-    MinecraftCreateSpec, MinecraftDifficulty, MinecraftGameMode, MinecraftModpackCreateSpec,
-    MinecraftSettingsPatch, MinecraftSoftware, ModpackProvider, PalworldCreateSpec, ServerAction,
-    TerrariaCreateSpec, TerrariaSoftware, VRisingCreateSpec, ValheimCreateSpec,
-    catalog_fetch_is_non_retryable, classify_curseforge_curl_error, curl_extra_header_file,
-    migrate_plan, validate_curseforge_api_key,
+    BackupCompression, CURSEFORGE_API_KEY_REQUIRED, CURSEFORGE_CDN_BLOCKED,
+    CURSEFORGE_KEY_REJECTED, CURSEFORGE_RATE_LIMITED, CustomMinecraftJarSpec, ExtraPortSpec,
+    FileUploadPurpose, GameCreateSpec, GameKind, GamePortPolicySpec, GamePortRangeSpec,
+    MAX_CONCURRENT_FILE_UPLOADS, MAX_CUSTOM_JAR_UPLOAD_BYTES, MAX_FILE_UPLOAD_CHUNK_BYTES,
+    MAX_MINECRAFT_VERSION_CATALOG, MinecraftCreateSpec, MinecraftDifficulty, MinecraftGameMode,
+    MinecraftModpackCreateSpec, MinecraftSettingsPatch, MinecraftSoftware, ModpackProvider,
+    PalworldCreateSpec, ServerAction, TerrariaCreateSpec, TerrariaSoftware, VRisingCreateSpec,
+    ValheimCreateSpec, catalog_fetch_is_non_retryable, classify_curseforge_curl_error,
+    curl_extra_header_file, migrate_plan, validate_curseforge_api_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +36,10 @@ use std::{
 use uuid::Uuid;
 
 mod analytics;
+mod archives;
+use archives::*;
+#[cfg(test)]
+mod backup_catalog_tests;
 mod calcite;
 mod dont_starve_together;
 mod factorio;
@@ -47,6 +51,8 @@ mod operations;
 mod palworld;
 mod project_zomboid;
 mod pumpkin;
+#[cfg(test)]
+mod restore_tests;
 mod runtime;
 mod rust;
 mod satisfactory;
@@ -173,6 +179,8 @@ struct InstanceManifest {
     unix_args: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     backup_keep_count: u16,
+    #[serde(default, skip_serializing_if = "gzip_default")]
+    backup_compression: BackupCompression,
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     backup_keep_days: u16,
     /// Days a deleted backup stays in the trash before Helix empties it; 0 keeps it
@@ -1973,7 +1981,12 @@ impl NativeManager {
             return Err("backup ID is invalid".into());
         }
         let manifest = self.load_manifest(native_id(id))?;
-        let path = format!("{backup_id}.tar.gz");
+        let archive = find_backup_archive(&self.backup_path(&manifest.id)?, backup_id)?;
+        let path = archive
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("invalid backup archive name")?
+            .to_owned();
         let request = match request {
             helix_privd::ServerBackupDownloadRequest::Stat {} => {
                 helix_privd::ServerFileRequest::Stat { path }
@@ -2110,12 +2123,9 @@ impl NativeManager {
         if options.backup {
             if was_running && pause_world_saves(&manifest) {
                 progress("Backing up while players stay online", 10);
-                let archived = self.archive_data_with(&manifest, true);
-                let resumed = resume_world_saves(&manifest);
-                let path = archived.map_err(|error| {
-                    format!("the backup failed, so nothing was deployed: {error}")
-                })?;
-                resumed.map_err(|error| format!("the backup finished, but Minecraft did not confirm that world saving resumed, so nothing was deployed: {error}"))?;
+                let path = self
+                    .archive_paused_world(&manifest)
+                    .map_err(|error| format!("nothing was deployed: {error}"))?;
                 let _ = self.tidy_after_backup(&manifest, &path);
                 backup = json!({"backup_id": backup_id_from_path(&path), "mode": "live"});
             } else {
@@ -2637,6 +2647,7 @@ impl NativeManager {
         let manifest = self.load_manifest(native_id(id))?;
         let root = self.backup_path(&manifest.id)?;
         let mut backups = Vec::new();
+        let mut ids = HashSet::new();
         let mut backups_truncated = false;
         if root.is_dir() {
             for entry in fs::read_dir(&root)
@@ -2644,13 +2655,8 @@ impl NativeManager {
             {
                 let entry = entry.map_err(|_| "could not read a server backup entry".to_owned())?;
                 let path = entry.path();
-                let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-                    continue;
-                };
-                let Some(id) = name.strip_suffix(".tar.gz") else {
-                    continue;
-                };
-                if !valid_backup_id(id) {
+                let id = backup_id_from_path(&path);
+                if !valid_backup_id(&id) {
                     continue;
                 }
                 let metadata = fs::symlink_metadata(&path)
@@ -2666,9 +2672,13 @@ impl NativeManager {
                     "id": id,
                     "created_at_unix_ms": id.parse::<u64>().unwrap_or(0),
                     "size_bytes": metadata.len(),
+                    "compression": backup_compression(&path),
                     "definition_present": fs::symlink_metadata(root.join(format!("{id}.json")))
                         .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() > 0)
                 }));
+                if !ids.insert(id) {
+                    return Err("multiple archives share a backup ID".to_owned());
+                }
             }
         }
         backups.sort_by_key(|backup| {
@@ -2690,6 +2700,8 @@ impl NativeManager {
             "policy": {
                 "keep_count": manifest.backup_keep_count,
                 "keep_days": manifest.backup_keep_days,
+                "compression": manifest.backup_compression,
+                "zstd_available": zstd_available(),
                 "keep_count_max": 50,
                 "keep_days_max": 365,
                 "note": backup_retention_note(manifest.backup_keep_count, manifest.backup_keep_days)
@@ -2703,19 +2715,35 @@ impl NativeManager {
         keep_count: u16,
         keep_days: u16,
         trash_days: Option<u16>,
+        compression: Option<BackupCompression>,
     ) -> Result<Value, String> {
         validate_backup_policy(keep_count, keep_days)?;
         if trash_days.is_some_and(|days| days > 365) {
             return Err("empty the trash after at most 365 days, or 0 to keep deleted backups until you remove them".to_owned());
         }
-        let mut manifest = self.load_manifest(native_id(id))?;
-        let _operation = self.begin_catalog_operation(&manifest.id, "backup policy")?;
+        let id = native_id(id);
+        let _server = self.begin_instance_operation(id, "backup policy")?;
+        let _operation = self.begin_catalog_operation(id, "backup policy")?;
+        let mut manifest = self.load_manifest(id)?;
+        let format_only = compression.is_some()
+            && keep_count == manifest.backup_keep_count
+            && keep_days == manifest.backup_keep_days
+            && trash_days.is_none();
+        if let Some(format) = compression {
+            if format == BackupCompression::Zstd && !zstd_available() {
+                return Err("Install zstd on the host before selecting Zstandard.".to_owned());
+            }
+            manifest.backup_compression = format;
+        }
         manifest.backup_keep_count = keep_count;
         manifest.backup_keep_days = keep_days;
         if trash_days.is_some() {
             manifest.backup_trash_days = trash_days;
         }
         write_manifest(&self.manifest_path(&manifest.id)?, &manifest)?;
+        if format_only {
+            return self.list_backups_unlocked(&manifest);
+        }
         let trashed = self.enforce_backup_retention(&manifest, "")?;
         let expired = self.purge_expired_backup_trash(&manifest, None)?;
         let mut catalog = self.list_backups_unlocked(&manifest)?;
@@ -2812,14 +2840,12 @@ impl NativeManager {
             {
                 continue;
             }
-            let size = fs::symlink_metadata(path.join(format!("{}.tar.gz", record.backup_id)))
-                .map_or(0, |metadata| metadata.len());
             match remove_known_backup_trash_directory(
                 &path,
                 &record.backup_id,
                 record.definition_present,
             ) {
-                Ok(()) => {
+                Ok(size) => {
                     purged_bytes = purged_bytes.saturating_add(size);
                     purged.push(record.backup_id);
                 }
@@ -2933,11 +2959,13 @@ impl NativeManager {
             return Ok(Vec::new());
         }
         let catalog = self.list_backups_unlocked(manifest)?;
+        if catalog["backups_truncated"] == true {
+            return Err("the backup catalog is too large to apply keep rules safely".to_owned());
+        }
         let backups = catalog
             .get("backups")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .ok_or_else(|| "the backup catalog is invalid".to_owned())?;
         let cutoff = if manifest.backup_keep_days == 0 {
             0
         } else {
@@ -2997,7 +3025,7 @@ impl NativeManager {
             return Err("backup ID is invalid".to_owned());
         }
         let backup_root = self.backup_path(&manifest.id)?;
-        let archive = backup_root.join(format!("{backup_id}.tar.gz"));
+        let archive = find_backup_archive(&backup_root, backup_id)?;
         let definition = backup_root.join(format!("{backup_id}.json"));
         require_regular_backup_file(&archive, "the selected backup archive is unavailable")?;
         let definition_present = match fs::symlink_metadata(&definition) {
@@ -3030,7 +3058,7 @@ impl NativeManager {
             purge_eligible_at_unix_ms,
             definition_present,
         };
-        let staged_archive = staging.join(format!("{backup_id}.tar.gz"));
+        let staged_archive = backup_archive_path(&staging, backup_id, backup_compression(&archive));
         let staged_definition = staging.join(format!("{backup_id}.json"));
         let transaction = (|| {
             fs::hard_link(&archive, &staged_archive)
@@ -3056,17 +3084,19 @@ impl NativeManager {
         })();
         if let Err(error) = transaction {
             let mut rollback_errors = Vec::new();
-            if !archive.exists()
-                && destination.join(format!("{backup_id}.tar.gz")).is_file()
-                && fs::hard_link(destination.join(format!("{backup_id}.tar.gz")), &archive).is_err()
+            let deleted =
+                backup_archive_path(&destination, backup_id, backup_compression(&archive));
+            if fs::symlink_metadata(&archive).is_err()
+                && fs::symlink_metadata(&deleted).is_ok_and(|m| m.is_file())
+                && fs::hard_link(&deleted, &archive).is_err()
             {
                 rollback_errors.push("could not restore the active backup archive");
             }
+            let deleted_definition = destination.join(format!("{backup_id}.json"));
             if definition_present
-                && !definition.exists()
-                && destination.join(format!("{backup_id}.json")).is_file()
-                && fs::hard_link(destination.join(format!("{backup_id}.json")), &definition)
-                    .is_err()
+                && fs::symlink_metadata(&definition).is_err()
+                && fs::symlink_metadata(&deleted_definition).is_ok_and(|m| m.is_file())
+                && fs::hard_link(&deleted_definition, &definition).is_err()
             {
                 rollback_errors.push("could not restore the active backup definition");
             }
@@ -3144,7 +3174,7 @@ impl NativeManager {
         {
             return Err("the selected deleted backup record is invalid".to_owned());
         }
-        let trashed_archive = trash_directory.join(format!("{}.tar.gz", record.backup_id));
+        let trashed_archive = find_backup_archive(&trash_directory, &record.backup_id)?;
         let trashed_definition = trash_directory.join(format!("{}.json", record.backup_id));
         require_regular_backup_file(
             &trashed_archive,
@@ -3159,13 +3189,24 @@ impl NativeManager {
         let backup_root = self.backup_path(&manifest.id)?;
         fs::create_dir_all(&backup_root)
             .map_err(|_| "could not create the server backup directory".to_owned())?;
-        let archive = backup_root.join(format!("{}.tar.gz", record.backup_id));
+        let archive = backup_archive_path(
+            &backup_root,
+            &record.backup_id,
+            backup_compression(&trashed_archive),
+        );
         let definition = backup_root.join(format!("{}.json", record.backup_id));
-        let archive_already_linked = archive.exists();
-        if archive_already_linked && !same_regular_file(&archive, &trashed_archive)? {
+        let existing = optional_backup_archive(&backup_root, &record.backup_id)?;
+        let archive_already_linked = existing.is_some();
+        if let Some(current) = existing
+            && (current != archive || !same_regular_file(&archive, &trashed_archive)?)
+        {
             return Err("a different backup with the original ID already exists".to_owned());
         }
-        let definition_already_linked = definition.exists();
+        let definition_already_linked = match fs::symlink_metadata(&definition) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return Err("could not inspect the active backup definition".to_owned()),
+        };
         if definition_already_linked
             && (!record.definition_present || !same_regular_file(&definition, &trashed_definition)?)
         {
@@ -3173,18 +3214,27 @@ impl NativeManager {
                 "a different backup definition with the original ID already exists".to_owned(),
             );
         }
-        if !archive_already_linked {
-            fs::hard_link(&trashed_archive, &archive)
-                .map_err(|_| "could not restore the backup archive".to_owned())?;
+        // The archive is the catalog entry. Publish its definition first.
+        if record.definition_present && !definition_already_linked {
+            fs::hard_link(&trashed_definition, &definition)
+                .map_err(|_| "could not restore the backup definition".to_owned())?;
         }
-        if record.definition_present
-            && !definition_already_linked
-            && let Err(error) = fs::hard_link(&trashed_definition, &definition)
-        {
-            if !archive_already_linked {
-                let _ = fs::remove_file(&archive);
+        if !archive_already_linked && fs::hard_link(&trashed_archive, &archive).is_err() {
+            if record.definition_present && !definition_already_linked {
+                let _ = fs::remove_file(&definition);
             }
-            return Err(format!("could not restore the backup definition: {error}"));
+            return Err("could not restore the backup archive".to_owned());
+        }
+        // An archive-only undo has no definition link to reserve the ID. A
+        // concurrent backup can create one immediately after our first check.
+        if !record.definition_present
+            && !archive_already_linked
+            && !matches!(fs::symlink_metadata(&definition), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            fs::remove_file(&archive)
+                .map_err(|_| "could not roll back a conflicting backup undo".to_owned())?;
+            sync_directory(&backup_root)?;
+            return Err("the original backup ID is being reused".to_owned());
         }
         sync_directory(&backup_root)?;
         let cleanup_pending = remove_known_backup_trash_directory(
@@ -3208,6 +3258,7 @@ impl NativeManager {
             return Ok(Vec::new());
         }
         let mut records = Vec::new();
+        let mut since = None;
         for entry in
             fs::read_dir(&root).map_err(|_| "could not read the server backup trash".to_owned())?
         {
@@ -3232,13 +3283,16 @@ impl NativeManager {
             {
                 continue;
             }
-            let archive = path.join(format!("{}.tar.gz", record.backup_id));
+            let Ok(archive) = find_backup_archive(&path, &record.backup_id) else {
+                continue;
+            };
             let Ok(metadata) = fs::symlink_metadata(&archive) else {
                 continue;
             };
             if !metadata.file_type().is_file() {
                 continue;
             }
+            let sweep_since = *since.get_or_insert_with(|| self.trash_sweep_since());
             records.push(json!({
                 "trash_id": record.trash_id,
                 "backup_id": record.backup_id,
@@ -3247,9 +3301,10 @@ impl NativeManager {
                 "created_at_unix_ms": record.backup_id.parse::<u64>().ok(),
                 "undo_available": true,
                 "undo_expires_at_unix_ms": Value::Null,
-                "purge_eligible_at_unix_ms": trash_expiry(&record, self.trash_days(manifest), self.trash_sweep_since()),
+                "purge_eligible_at_unix_ms": trash_expiry(&record, self.trash_days(manifest), sweep_since),
                 "automatic_purge_enabled": self.trash_days(manifest) > 0,
                 "size_bytes": metadata.len(),
+                "compression": backup_compression(&archive),
                 "definition_present": record.definition_present
             }));
             if records.len() >= 2_048 {
@@ -3263,137 +3318,179 @@ impl NativeManager {
     }
 
     pub fn restore_backup(&self, id: &str, backup_id: &str) -> Result<Value, String> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+
         if !valid_backup_id(backup_id) {
             return Err("backup ID is invalid".to_owned());
         }
-        let manifest = self.load_manifest(native_id(id))?;
-        let _operation = self.begin_queued_operation(&manifest.id, "a backup restore", |_| {})?;
+        let id = native_id(id);
+        let _operation = self.begin_queued_operation(id, "a backup restore", |_| {})?;
+        let manifest = self.load_manifest(id)?;
         // Keep the archive from being purged while it is read.
         let _catalog = self.operations.exclusive(
-            &format!("{}#backups", manifest.id),
+            &format!("{id}#backups"),
             "a backup restore",
             operations::QUEUED_WAIT,
             |_| {},
         )?;
-        // Changes staged against the files being replaced no longer apply.
-        let _ = fs::remove_dir_all(self.pending_path(&manifest.id)?);
-        let backup_root = self.backup_path(&manifest.id)?;
-        let archive = backup_root.join(format!("{backup_id}.tar.gz"));
+        let backup_root = self.backup_path(id)?;
+        let archive = find_backup_archive(&backup_root, backup_id)?;
+        require_regular_backup_file(&archive, "the selected backup archive is invalid")?;
         let definition = backup_root.join(format!("{backup_id}.json"));
-        let restored_manifest = read_manifest(&definition)
+        let mut restored_manifest = read_manifest(&definition)
             .map_err(|_| "this backup predates restorable server definitions".to_owned())?;
-        if restored_manifest.id != manifest.id
+        if restored_manifest.schema_version != MANIFEST_VERSION
+            || restored_manifest.id != manifest.id
             || restored_manifest.container_name != manifest.container_name
+            || restored_manifest.run_uid != manifest.run_uid
         {
             return Err("the selected backup does not belong to this server".to_owned());
         }
-        let metadata = fs::symlink_metadata(&archive)
-            .map_err(|_| "the selected backup archive is unavailable".to_owned())?;
-        if !metadata.file_type().is_file() || metadata.len() == 0 {
-            return Err("the selected backup archive is invalid".to_owned());
-        }
-        let running = self.container_running(&manifest.container_name);
-        if running {
-            self.docker(
-                ["stop", "--time", "45", manifest.container_name.as_str()],
-                75,
-            )?;
-        }
-        let safety_backup = match self.archive_data(&manifest) {
-            Ok(path) => path,
-            Err(error) => {
-                let restart = self.restart_if_previously_running(&manifest, running);
-                return Err(match restart {
-                    Ok(()) => {
-                        format!("restore was not started because the safety backup failed: {error}")
-                    }
-                    Err(restart) => format!(
-                        "restore was not started because the safety backup failed: {error}; the original server also failed to restart: {restart}"
-                    ),
-                });
-            }
+        restored_manifest.backup_compression = manifest.backup_compression;
+
+        // Extract privately before downtime. An atomic exchange puts the original
+        // tree straight into recovery, never leaving an empty instance path.
+        let data = self.instance_path(id)?;
+        require_real_directory(&data, "the server folder is unavailable")?;
+        let manifest_path = self.manifest_path(id)?;
+        let pending = self.pending_path(id)?;
+        let pending_root = self.state_root.join("pending");
+        let recovery_root = self.instance_root.join(".failed");
+        let tag = format!("pre-restore-{id}-{}", Uuid::new_v4());
+        let recovery = recovery_root.join(&tag);
+        let held = pending_root.join(format!(".{tag}"));
+        let private = |path: &Path| {
+            fs::symlink_metadata(path).is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && metadata.uid() == rustix::process::geteuid().as_raw()
+                    && metadata.mode() & 0o077 == 0
+            })
         };
-        let data_path = self.instance_path(&manifest.id)?;
-        let previous =
-            self.instance_root
-                .join(format!(".restore-{}-{}", manifest.id, now_unix_ms()));
-        if fs::rename(&data_path, &previous).is_err() {
-            let restart = self.restart_if_previously_running(&manifest, running);
-            return Err(match restart {
-                Ok(()) => "could not stage the current server for restore".to_owned(),
-                Err(restart) => format!(
-                    "could not stage the current server for restore; the original server also failed to restart: {restart}"
-                ),
-            });
+        if !private(&recovery_root) {
+            return Err("the restore recovery folder is not private to Helix".to_owned());
         }
-        let restore_result = (|| {
-            fs::create_dir(&data_path)
-                .map_err(|_| "could not create the restore directory".to_owned())?;
-            fs::set_permissions(&data_path, fs::Permissions::from_mode(0o750))
-                .map_err(|_| "could not protect the restore directory".to_owned())?;
+        let has_pending = match fs::symlink_metadata(&pending) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Ok(_) if private(&pending_root) && private(&pending) => true,
+            _ => return Err("could not safely inspect staged changes for this restore".into()),
+        };
+        let exchange = || {
+            renameat_with(CWD, &data, CWD, &recovery, RenameFlags::EXCHANGE)
+                .map_err(|_| "could not exchange the server and recovery folders".to_owned())
+        };
+        let sync_folders = || {
+            sync_directory(&self.instance_root)?;
+            sync_directory(&recovery_root)
+        };
+        fs::create_dir(&recovery)
+            .map_err(|_| "could not create the restore directory".to_owned())?;
+        let mut running = false;
+        let mut held_edits = false;
+        let mut exchanged = false;
+        let mut definition_changed = false;
+        let restore = (|| {
             run_program(
                 Path::new("/usr/bin/tar"),
                 &[
                     "--extract".to_owned(),
-                    "--gzip".to_owned(),
+                    backup_extract_argument(&archive),
                     "--file".to_owned(),
                     archive.to_string_lossy().into_owned(),
                     "--directory".to_owned(),
-                    data_path.to_string_lossy().into_owned(),
+                    recovery.to_string_lossy().into_owned(),
                     "--no-same-owner".to_owned(),
                     "--no-same-permissions".to_owned(),
                 ],
                 30 * 60,
             )?;
-            self.chown_instance(&data_path, restored_manifest.run_uid)?;
-            self.protect_instance_artifacts(&data_path, restored_manifest.run_uid)?;
-            write_manifest(&self.manifest_path(&manifest.id)?, &restored_manifest)?;
+            if fs::read_dir(&recovery)
+                .and_then(|mut entries| entries.next().transpose())
+                .map_err(|_| "could not read the extracted backup".to_owned())?
+                .is_none()
+            {
+                return Err("the selected backup has no server files".to_owned());
+            }
+            fs::set_permissions(&recovery, fs::Permissions::from_mode(0o750))
+                .map_err(|_| "could not protect the restore directory".to_owned())?;
+            self.chown_instance(&recovery, restored_manifest.run_uid)?;
+            self.protect_instance_artifacts(&recovery, restored_manifest.run_uid)?;
+
+            running = self.runtime_running_checked(&manifest)?;
             if running {
-                self.docker(["start", restored_manifest.container_name.as_str()], 90)?;
-                self.wait_until_ready(
-                    &restored_manifest,
-                    self.ready_timeout(&restored_manifest),
-                    |_| {},
-                )?;
+                self.stop_runtime_for_files(&manifest)?;
             }
-            Ok::<(), String>(())
+            let safety = self
+                .archive_data(&manifest)
+                .map_err(|error| format!("the safety backup failed: {error}"))?;
+            // Staged edits belong to the old files. Keep them reversible until
+            // the replacement has started and passed its readiness check.
+            if has_pending {
+                renameat_with(CWD, &pending, CWD, &held, RenameFlags::NOREPLACE)
+                    .map_err(|_| "could not set aside staged changes".to_owned())?;
+                held_edits = true;
+                sync_directory(&pending_root)?;
+            }
+            exchange()?;
+            exchanged = true;
+            sync_folders()?;
+            write_manifest(&manifest_path, &restored_manifest)?;
+            definition_changed = true;
+            sync_directory(&self.state_root)?;
+            self.restart_if_previously_running(&restored_manifest, running)?;
+            Ok::<_, String>(safety)
         })();
-        if let Err(error) = restore_result {
-            let _ = self.docker(
-                ["stop", "--time", "15", manifest.container_name.as_str()],
-                30,
-            );
-            if data_path.exists() {
-                let failed = self.instance_root.join(".failed").join(format!(
-                    "restore-{}-{}",
-                    manifest.id,
-                    now_unix_ms()
-                ));
-                let _ = fs::rename(&data_path, failed);
+
+        let safety = match restore {
+            Ok(safety) => safety,
+            Err(error) => {
+                let rollback = (|| {
+                    if exchanged {
+                        if definition_changed && running {
+                            self.stop_runtime_for_files(&restored_manifest)?;
+                        }
+                        exchange()?;
+                        exchanged = false;
+                        sync_folders()?;
+                    }
+                    if definition_changed {
+                        write_manifest(&manifest_path, &manifest)?;
+                        sync_directory(&self.state_root)?;
+                    }
+                    if held_edits {
+                        renameat_with(CWD, &held, CWD, &pending, RenameFlags::NOREPLACE)
+                            .map_err(|_| "could not put back staged changes".to_owned())?;
+                        sync_directory(&pending_root)?;
+                    }
+                    if running && !self.runtime_running_checked(&manifest)? {
+                        self.restart_if_previously_running(&manifest, true)?;
+                    }
+                    Ok::<(), String>(())
+                })();
+                // If the exchange could not be undone, recovery still contains
+                // the original server. Never attempt to clean it up in that case.
+                if !exchanged
+                    && let Err(cleanup) = remove_managed_directory(&recovery, "the failed restore")
+                {
+                    eprintln!("restore cleanup failed for {tag}: {cleanup}");
+                }
+                return Err(match rollback {
+                    Ok(()) => {
+                        format!("restore failed and the original server was retained: {error}")
+                    }
+                    Err(cause) => {
+                        format!("restore failed: {error}. Recovery is incomplete ({tag}): {cause}")
+                    }
+                });
             }
-            let _ = fs::rename(&previous, &data_path);
-            let _ = write_manifest(&self.manifest_path(&manifest.id)?, &manifest);
-            let restart = self.restart_if_previously_running(&manifest, running);
-            return Err(format!(
-                "restore validation failed and the previous server was put back: {error}{}",
-                restart
-                    .err()
-                    .map(|restart| format!("; the original server failed to restart: {restart}"))
-                    .unwrap_or_default()
-            ));
+        };
+        if held_edits && let Err(error) = remove_managed_directory(&held, "obsolete staged changes")
+        {
+            eprintln!("restore succeeded but staged changes remain quarantined for {tag}: {error}");
         }
-        let recovery = self.instance_root.join(".failed").join(format!(
-            "pre-restore-{}-{}",
-            manifest.id,
-            now_unix_ms()
-        ));
-        fs::rename(previous, &recovery).map_err(|_| {
-            "restore completed, but the previous files could not be moved into recovery".to_owned()
-        })?;
         Ok(json!({
-            "instance_id": format!("helix:{}", manifest.id),
+            "instance_id": format!("helix:{id}"),
             "backup_id": backup_id,
-            "safety_backup": backup_id_from_path(&safety_backup),
+            "safety_backup": backup_id_from_path(&safety),
             "previous_files_recovery": recovery,
             "online": running
         }))
@@ -3469,6 +3566,8 @@ impl NativeManager {
         if waited {
             waiting(None);
         }
+        // The job ahead of us may have replaced the server definition.
+        let manifest = &self.load_manifest(&manifest.id)?;
         self.ensure_console_archiver(manifest)?;
         let was_running = self.runtime_running_checked(manifest)?;
         let detail = match action {
@@ -3985,6 +4084,7 @@ impl NativeManager {
                 query_port: bedrock_port,
                 unix_args,
                 backup_keep_count: 0,
+                backup_compression: BackupCompression::Gzip,
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
@@ -4159,6 +4259,7 @@ impl NativeManager {
                 created_at_unix_ms: now_unix_ms(),
                 unix_args: None,
                 backup_keep_count: 0,
+                backup_compression: BackupCompression::Gzip,
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
@@ -4335,6 +4436,7 @@ impl NativeManager {
                 created_at_unix_ms: now_unix_ms(),
                 unix_args: None,
                 backup_keep_count: 0,
+                backup_compression: BackupCompression::Gzip,
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
@@ -4484,6 +4586,7 @@ impl NativeManager {
                 created_at_unix_ms: now_unix_ms(),
                 unix_args: None,
                 backup_keep_count: 0,
+                backup_compression: BackupCompression::Gzip,
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
@@ -4630,6 +4733,7 @@ impl NativeManager {
                 created_at_unix_ms: now_unix_ms(),
                 unix_args: None,
                 backup_keep_count: 0,
+                backup_compression: BackupCompression::Gzip,
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
@@ -4791,6 +4895,7 @@ impl NativeManager {
                 created_at_unix_ms: now_unix_ms(),
                 unix_args: None,
                 backup_keep_count: 0,
+                backup_compression: BackupCompression::Gzip,
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
@@ -7199,51 +7304,36 @@ impl NativeManager {
 
     fn backup(&self, manifest: &InstanceManifest) -> Result<BackupOutcome, String> {
         let running = self.runtime_running_checked(manifest)?;
-        let (archive_result, restart_result, live) = if running && pause_world_saves(manifest) {
-            // Players stay connected: world saving is paused and flushed, the folder is
-            // archived as it is, and saving always resumes afterwards.
-            let archive_result = self.archive_data_with(manifest, true);
-            let resume = resume_world_saves(manifest);
-            (archive_result, resume, true)
+        let live = running && pause_world_saves(manifest);
+        let path = if live {
+            self.archive_paused_world(manifest)?
         } else {
             if running {
-                self.stop_preserving_minecraft_settings(manifest)?;
+                self.stop_runtime_for_files(manifest)?;
             }
-            let archive_result = self.archive_data(manifest);
-            let restart_result = if running {
-                self.clear_ready_marker(manifest).and_then(|()| {
-                    self.docker(["start", manifest.container_name.as_str()], 90)
-                        .and_then(|_| {
-                            self.wait_until_ready(manifest, self.ready_timeout(manifest), |_| {})
-                        })
-                })
-            } else {
-                Ok(())
-            };
-            (archive_result, restart_result, false)
+            let capture = self.capture_archive(manifest, false);
+            // The archive is closed. Bring the server back before the integrity pass.
+            let restart = self.restart_if_previously_running(manifest, running);
+            let archive = capture.and_then(|c| c.verify_and_publish(manifest));
+            match (archive, restart) {
+                (Ok(path), Ok(())) => path,
+                (Err(error), Ok(())) => return Err(error),
+                (Ok(_), Err(error)) => {
+                    return Err(format!("backup completed, but restart failed: {error}"));
+                }
+                (Err(backup), Err(restart)) => {
+                    return Err(format!(
+                        "backup failed: {backup}; restart also failed: {restart}"
+                    ));
+                }
+            }
         };
-        match (archive_result, restart_result) {
-            (Ok(path), Ok(())) => {
-                let retention = self.tidy_after_backup(manifest, &path);
-                Ok(BackupOutcome {
-                    path,
-                    live,
-                    retention,
-                })
-            }
-            (Err(error), Ok(())) => Err(error),
-            (Ok(path), Err(error)) if live => Err(format!(
-                "backup {} completed, but Minecraft did not confirm that world saving resumed: {error}",
-                backup_id_from_path(&path)
-            )),
-            (Ok(_), Err(error)) => Err(format!("backup completed, but restart failed: {error}")),
-            (Err(backup), Err(restart)) if live => Err(format!(
-                "backup failed: {backup}; Minecraft also did not confirm that world saving resumed: {restart}"
-            )),
-            (Err(backup), Err(restart)) => Err(format!(
-                "backup failed: {backup}; restart also failed: {restart}"
-            )),
-        }
+        let retention = self.tidy_after_backup(manifest, &path);
+        Ok(BackupOutcome {
+            path,
+            live,
+            retention,
+        })
     }
 
     /// Applies the keep rules, protecting the new backup, and empties expired trash.
@@ -7274,84 +7364,6 @@ impl NativeManager {
         self.clear_ready_marker(manifest)?;
         self.docker(["start", manifest.container_name.as_str()], 90)?;
         self.wait_until_ready(manifest, self.ready_timeout(manifest), |_| {})
-    }
-
-    fn archive_data(&self, manifest: &InstanceManifest) -> Result<PathBuf, String> {
-        self.archive_data_with(manifest, false)
-    }
-
-    /// Writes `<timestamp>.tar.gz` plus its manifest. `live` means the server is
-    /// running with world saving paused, so files that change while being read
-    /// (logs, plugin data) are accepted instead of failing the backup.
-    fn archive_data_with(
-        &self,
-        manifest: &InstanceManifest,
-        live: bool,
-    ) -> Result<PathBuf, String> {
-        let destination_root = self.backup_path(&manifest.id)?;
-        fs::create_dir_all(&destination_root)
-            .map_err(|_| "could not create the backup directory".to_owned())?;
-        fs::set_permissions(&destination_root, fs::Permissions::from_mode(0o700))
-            .map_err(|_| "could not protect the backup directory".to_owned())?;
-        let timestamp = now_unix_ms();
-        let destination = destination_root.join(format!("{timestamp}.tar.gz"));
-        let partial = destination.with_extension("tar.gz.partial");
-        let data_path = self.instance_path(&manifest.id)?;
-        let compressor = parallel_gzip();
-        let args = backup_tar_arguments(manifest, &partial, &data_path, compressor.as_deref());
-        let output = run_program_output_bounded(
-            Path::new("/usr/bin/tar"),
-            &args,
-            30 * 60,
-            MAX_NATIVE_COMMAND_OUTPUT_BYTES,
-            &[],
-        );
-        let archived = match output {
-            Ok(output) if output.status.success() => Ok(()),
-            // GNU tar exits 1 when a file changed while it was read; the archive is
-            // still complete and is checked below.
-            Ok(output) if live && output.status.code() == Some(1) => Ok(()),
-            Ok(output) if output.status.code() == Some(124) => {
-                Err("the backup timed out".to_owned())
-            }
-            Ok(output) => {
-                let detail = one_line_tail(&String::from_utf8_lossy(&output.stderr), 700);
-                Err(if detail.is_empty() {
-                    "the backup archive could not be written".to_owned()
-                } else {
-                    detail
-                })
-            }
-            Err(error) => Err(error),
-        };
-        if let Err(error) = archived {
-            let _ = fs::remove_file(&partial);
-            return Err(error);
-        }
-        let checker = if compressor.is_some() {
-            PIGZ
-        } else {
-            "/usr/bin/gzip"
-        };
-        if let Err(error) = run_program(
-            Path::new(checker),
-            &["--test".to_owned(), partial.to_string_lossy().into_owned()],
-            30 * 60,
-        ) {
-            let _ = fs::remove_file(&partial);
-            return Err(format!(
-                "the completed backup failed its integrity check: {error}"
-            ));
-        }
-        fs::set_permissions(&partial, fs::Permissions::from_mode(0o600))
-            .map_err(|_| "could not protect the completed backup".to_owned())?;
-        fs::rename(&partial, &destination)
-            .map_err(|_| "could not commit the completed backup".to_owned())?;
-        write_manifest(
-            &destination_root.join(format!("{timestamp}.json")),
-            manifest,
-        )?;
-        Ok(destination)
     }
 
     fn update(&self, manifest: &InstanceManifest) -> Result<bool, String> {
@@ -10475,34 +10487,46 @@ fn remove_known_backup_trash_directory(
     directory: &Path,
     backup_id: &str,
     definition_present: bool,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     require_real_directory(directory, "the deleted backup directory is unavailable")?;
     let parent = directory
         .parent()
         .ok_or_else(|| "the deleted backup directory is invalid".to_owned())?;
-    let definition_name = format!("{backup_id}.json");
-    for path in [
-        directory.join(format!("{backup_id}.tar.gz")),
-        directory.join(&definition_name),
-        directory.join("trash.json"),
-    ] {
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !metadata.file_type().is_file() {
+    // A failed staging attempt or interrupted purge can leave only part of the
+    // record. Validate every remaining entry before deleting anything.
+    let archive = optional_backup_archive(directory, backup_id)?;
+    let definition = directory.join(format!("{backup_id}.json"));
+    let record = directory.join("trash.json");
+    let mut size = 0;
+    let mut files = Vec::new();
+    for entry in fs::read_dir(directory)
+        .map_err(|_| "could not inspect the deleted backup directory".to_owned())?
+    {
+        let path = entry
+            .map_err(|_| "could not inspect a deleted backup entry".to_owned())?
+            .path();
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|_| "could not inspect a deleted backup entry".to_owned())?;
+        if !metadata.is_file() {
             return Err("the deleted backup directory contains an invalid entry".to_owned());
         }
-        if path.file_name().and_then(|value| value.to_str()) == Some(definition_name.as_str())
-            && !definition_present
-        {
+        if archive.as_ref() == Some(&path) {
+            size = metadata.len();
+        } else if path != record && !(definition_present && path == definition) {
             return Err("the deleted backup directory contains unexpected metadata".to_owned());
         }
+        files.push(path);
+    }
+    // Keep the record until last so a failed purge can be retried.
+    files.sort_by_key(|path| path == &record);
+    for path in files {
         fs::remove_file(&path)
             .map_err(|_| "could not clean the deleted backup directory".to_owned())?;
     }
     fs::remove_dir(directory)
         .map_err(|_| "could not remove the empty deleted backup directory".to_owned())?;
-    sync_directory(parent)
+    sync_directory(parent)?;
+    Ok(size)
 }
 
 /// Folder size for the server page. `du` walks the whole world, so the result is
@@ -10747,7 +10771,11 @@ fn backup_tar_arguments(
 fn backup_id_from_path(path: &Path) -> String {
     path.file_name()
         .and_then(|value| value.to_str())
-        .and_then(|value| value.strip_suffix(".tar.gz"))
+        .and_then(|value| {
+            value
+                .strip_suffix(".tar.gz")
+                .or_else(|| value.strip_suffix(".tar.zst"))
+        })
         .unwrap_or("")
         .to_owned()
 }
@@ -11529,6 +11557,8 @@ fn pause_world_saves(manifest: &InstanceManifest) -> bool {
         return false;
     }
     if rcon_command(manifest.rcon_port, &manifest.rcon_password, "save-off").is_err() {
+        // A missing reply can mean that the request succeeded but its response was lost.
+        let _ = resume_world_saves(manifest);
         return false;
     }
     let flushed = rcon_command_timed(
@@ -12304,6 +12334,7 @@ mod tests {
             created_at_unix_ms: 1,
             unix_args: None,
             backup_keep_count: 0,
+            backup_compression: BackupCompression::Gzip,
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
@@ -13383,6 +13414,7 @@ mod tests {
             query_port: 0,
             unix_args: None,
             backup_keep_count: 0,
+            backup_compression: BackupCompression::Gzip,
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
@@ -13525,6 +13557,7 @@ mod tests {
             query_port: 0,
             unix_args: None,
             backup_keep_count: 2,
+            backup_compression: BackupCompression::Gzip,
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
@@ -13569,7 +13602,7 @@ mod tests {
         manifest.backup_keep_count = 0;
         write_manifest(&state_root.join(format!("{id}.json")), &manifest).unwrap();
         let policy = manager
-            .set_backup_policy(&format!("helix:{id}"), 1, 0, None)
+            .set_backup_policy(&format!("helix:{id}"), 1, 0, None, None)
             .unwrap();
         assert_eq!(policy["policy"]["keep_count"], 1);
         assert_eq!(policy["backups"].as_array().unwrap().len(), 1);
@@ -13578,14 +13611,14 @@ mod tests {
 
         // A per-server window replaces the host default; fresh entries stay.
         let policy = manager
-            .set_backup_policy(&format!("helix:{id}"), 1, 0, Some(5))
+            .set_backup_policy(&format!("helix:{id}"), 1, 0, Some(5), None)
             .unwrap();
         assert_eq!(policy["trash_policy"]["purge_after_days"], 5);
         assert_eq!(policy["trash_policy"]["automatic_purge_enabled"], true);
         assert_eq!(policy["trash"].as_array().unwrap().len(), 2);
         assert!(
             manager
-                .set_backup_policy(&format!("helix:{id}"), 1, 0, Some(366))
+                .set_backup_policy(&format!("helix:{id}"), 1, 0, Some(366), None)
                 .is_err()
         );
         let manifest = manager.load_manifest(id).unwrap();
@@ -13862,6 +13895,7 @@ mod tests {
             query_port: 0,
             unix_args: None,
             backup_keep_count: 0,
+            backup_compression: BackupCompression::Gzip,
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,

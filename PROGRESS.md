@@ -1,12 +1,31 @@
 # Helix Progress
 
-Last updated: 2026-12-14
+Last updated: 2026-12-15
 
 This is the implementation ledger. [ROADMAP.md](ROADMAP.md) describes intended
 ordering; it is not evidence that a feature works.
 
 Status vocabulary: **NOT STARTED**, **DESIGNING**, **IMPLEMENTING**,
 **IMPLEMENTED — UNVALIDATED**, **TESTED**, **BLOCKED**, **COMPLETE**.
+
+## 1.16.0
+
+Modpack preparation skips Euphoria Patcher on dedicated servers. Modpack
+updates check the target identity and protect the safety backup while
+validating startup. Third-party pack compatibility still depends on the
+specific release, game version and loader.
+
+Game backups support gzip and Zstandard in the same catalog. Linux fixtures
+cover corrupt archives, restore rollback after failed startup, preservation
+of staged edits, mixed-format retention and undo. The disposable HTTP probe
+covers archive downloads with both sessions and scoped tokens. Operators
+must check their own off-drive copy and restore tools before switching formats.
+
+## 1.15.0 and 1.15.1
+
+Prism added Quick switch, Home readings, expanded notes and server CPU charts.
+Browser fixtures cover switching servers with unsaved commands and settings,
+compact widget controls and timed background activity notices.
 
 ## 1.14.0
 
@@ -25,7 +44,7 @@ cover native games. OpenAPI lists every server route/method; per-server
 capabilities report adapter limits. This is not server-scoped credential support,
 universal imported-manager control, or a live game-boot compatibility claim.
 
-Helix is a **private-LAN release** (currently 1.13.0). The authenticated dashboard, typed Linux broker,
+Helix is a **private-LAN release**. The authenticated dashboard, typed Linux broker,
 native Minecraft manager, optional AMP bridge, Hooks, multi-layout Home,
 storage tools, selected package updates, host controls, optional
 unprivileged terminal, and installable UI-only Strands are implemented. Portable tests and focused mock/pure
