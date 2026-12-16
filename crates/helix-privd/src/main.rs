@@ -752,8 +752,15 @@ impl BrokerContext {
                 keep_count,
                 keep_days,
                 trash_days,
+                compression,
             } => self.native_manager(&instance_id).and_then(|native| {
-                native.set_backup_policy(&instance_id, keep_count, keep_days, trash_days)
+                native.set_backup_policy(
+                    &instance_id,
+                    keep_count,
+                    keep_days,
+                    trash_days,
+                    compression,
+                )
             }),
             BrokerRequest::PlayerAnalytics { instance_id, range } => self
                 .native_manager(&instance_id)

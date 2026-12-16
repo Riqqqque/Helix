@@ -4678,7 +4678,7 @@ textarea:focus {
 }
 .backup-policy__title {
   margin: 0;
-  font-size: 11px;
+  font-size: 14px;
 }
 .backup-policy__field {
   display: flex;
@@ -4687,7 +4687,7 @@ textarea:focus {
 }
 .backup-policy__field small {
   color: var(--quiet);
-  font-size: 9px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .backup-policy > div {
@@ -4699,7 +4699,7 @@ textarea:focus {
   display: grid;
   gap: 5px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
 }
 .backup-policy label > span:first-child {
   display: inline-flex;
@@ -4707,9 +4707,10 @@ textarea:focus {
   gap: 4px;
   font-weight: 600;
 }
-.backup-policy input {
+.backup-policy input,
+.backup-policy select {
   min-height: 34px;
-  width: 5.5rem;
+  max-width: 100%;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -4717,10 +4718,12 @@ textarea:focus {
   color: var(--text);
   font: inherit;
 }
+.backup-policy input { width: 5.5rem; }
+.backup-policy label { min-width: 0; }
 .backup-policy p {
   margin: 0;
   color: var(--quiet);
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1.5;
 }
 .backup-policy__actions {

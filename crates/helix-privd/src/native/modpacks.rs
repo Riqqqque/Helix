@@ -1,8 +1,9 @@
 use super::{
-    FORGECDN_DOWNLOAD_HOSTS, InstalledModpack, InstanceManifest, MANIFEST_VERSION,
-    MAX_METADATA_BYTES, MAX_MODPACK_LOCK_BYTES, MAX_SERVER_JAR_BYTES, MODPACK_LOCK_FILE,
-    ManagedModpackFile, MinecraftCreateSpec, MinecraftModpackCreateSpec, MinecraftSoftware,
-    ModpackLock, NativeManager, allocate_rcon_port, allocate_run_uid, file_sha256, instance_name,
+    BackupCompression, FORGECDN_DOWNLOAD_HOSTS, InstalledModpack, InstanceManifest,
+    MANIFEST_VERSION, MAX_METADATA_BYTES, MAX_MODPACK_LOCK_BYTES, MAX_SERVER_JAR_BYTES,
+    MODPACK_LOCK_FILE, ManagedModpackFile, MinecraftCreateSpec, MinecraftModpackCreateSpec,
+    MinecraftSoftware, ModpackLock, NativeManager, allocate_rcon_port, allocate_run_uid,
+    backup_extract_argument, file_sha256, instance_name,
     marketplace::{curseforge_icon_proxy_url, modrinth_icon_proxy_url},
     now_unix_ms, require_https_host, run_program, server_properties, sync_directory,
     validate_create_spec, write_manifest, write_new_file,
@@ -63,6 +64,20 @@ struct ModpackUpdateCandidate {
 struct PreparedModpackUpdate {
     manifest: InstanceManifest,
     lock: ModpackLock,
+    excluded_client_only_files: Vec<String>,
+}
+
+struct UpdateWorkspace<'a> {
+    root: &'a Path,
+    path: &'a Path,
+}
+
+impl Drop for UpdateWorkspace<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = remove_modpack_update_workspace(self.root, self.path) {
+            eprintln!("helix-privd: {error}");
+        }
+    }
 }
 
 struct ModpackActivation {
@@ -532,6 +547,7 @@ impl NativeManager {
                 query_port: 0,
                 unix_args,
                 backup_keep_count: 0,
+                backup_compression: BackupCompression::Gzip,
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
@@ -732,6 +748,7 @@ impl NativeManager {
             let pack = read_curseforge_manifest(&archive_path)?;
             let (
                 installed_server_files,
+                excluded_client_only_files,
                 excluded_non_jar_files,
                 excluded_launch_files,
                 server_pack_used,
@@ -771,11 +788,13 @@ impl NativeManager {
                     &extraction,
                     deadline,
                 )?;
+                let excluded = exclude_client_mods(&staging_path, &extraction, deadline)?;
                 fs::remove_file(&server_pack_path).map_err(|_| {
                     "could not remove the verified CurseForge server-pack archive".to_owned()
                 })?;
                 (
-                    extraction.mod_jar_count,
+                    extraction.mod_jar_count - excluded.len(),
+                    excluded,
                     0,
                     extraction.skipped_helix_owned_files,
                     true,
@@ -875,6 +894,7 @@ impl NativeManager {
                 query_port: 0,
                 unix_args,
                 backup_keep_count: 0,
+                backup_compression: BackupCompression::Gzip,
                 backup_keep_days: 0,
                 backup_trash_days: None,
                 custom_address: None,
@@ -922,6 +942,7 @@ impl NativeManager {
                     "loader_version": pack.loader_version,
                     "provider": "curseforge",
                     "installed_server_files": installed_server_files,
+                    "excluded_client_only_files": excluded_client_only_files,
                     "excluded_non_jar_files": excluded_non_jar_files,
                     "excluded_launch_files": excluded_launch_files,
                     "server_pack_used": server_pack_used,
@@ -977,25 +998,20 @@ impl NativeManager {
         ));
         fs::create_dir(&staging_path)
             .map_err(|_| "could not create the isolated modpack update workspace".to_owned())?;
+        let _workspace = UpdateWorkspace {
+            root: &self.instance_root,
+            path: &staging_path,
+        };
         fs::set_permissions(&staging_path, fs::Permissions::from_mode(0o700))
             .map_err(|_| "could not protect the modpack update workspace".to_owned())?;
 
-        let prepared = match self.prepare_modpack_update(
+        let prepared = self.prepare_modpack_update(
             manifest,
             installed,
             &candidate.version_id,
             &staging_path,
             deadline,
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let cleanup = remove_modpack_update_workspace(&self.instance_root, &staging_path);
-                return Err(match cleanup {
-                    Ok(()) => error,
-                    Err(cleanup) => format!("{error}; update staging cleanup failed: {cleanup}"),
-                });
-            }
-        };
+        )?;
 
         let old_lock = match read_modpack_lock(&data_path) {
             Ok(lock) => lock,
@@ -1008,6 +1024,10 @@ impl NativeManager {
                 fs::create_dir(&bootstrap_path).map_err(|_| {
                     "could not create the legacy modpack tracking workspace".to_owned()
                 })?;
+                let _bootstrap = UpdateWorkspace {
+                    root: &self.instance_root,
+                    path: &bootstrap_path,
+                };
                 fs::set_permissions(&bootstrap_path, fs::Permissions::from_mode(0o700)).map_err(
                     |_| "could not protect the legacy modpack tracking workspace".to_owned(),
                 )?;
@@ -1020,15 +1040,8 @@ impl NativeManager {
                         deadline,
                     )
                     .map(|prepared| prepared.lock);
-                let cleanup = remove_modpack_update_workspace(&self.instance_root, &bootstrap_path);
-                let lock = rebuilt.map_err(|rebuild| {
-                    format!(
-                        "the original modpack inventory could not be rebuilt safely: {rebuild}{}",
-                        cleanup
-                            .err()
-                            .map(|cleanup| format!("; cleanup also failed: {cleanup}"))
-                            .unwrap_or_default()
-                    )
+                let lock = rebuilt.map_err(|error| {
+                    format!("the original modpack inventory could not be rebuilt safely: {error}")
                 })?;
                 write_modpack_lock(&data_path, &lock)?;
                 self.protect_instance_artifacts(&data_path, manifest.run_uid)?;
@@ -1046,52 +1059,47 @@ impl NativeManager {
                 .ok_or_else(|| "the prepared update lost its modpack identity".to_owned())?,
         )?;
 
-        let was_running = self.container_running(&manifest.container_name);
-        if was_running {
-            self.docker(
-                ["stop", "--time", "45", manifest.container_name.as_str()],
-                75,
-            )?;
-        }
-        let preflight =
-            preflight_modpack_activation(&data_path, &staging_path, &old_lock, &prepared.lock);
-        let preserved = match preflight {
-            Ok(preserved) => preserved,
-            Err(error) => {
-                let restart = self.restart_if_previously_running(manifest, was_running);
-                let _ = remove_modpack_update_workspace(&self.instance_root, &staging_path);
-                return Err(format!(
-                    "the modpack update was not started because local files need attention: {error}{}",
-                    restart
-                        .err()
-                        .map(|restart| format!(
-                            "; the original server failed to restart: {restart}"
-                        ))
-                        .unwrap_or_default()
-                ));
-            }
-        };
-        let safety_backup = match self.archive_data(manifest) {
-            Ok(path) => path,
-            Err(error) => {
-                let restart = self.restart_if_previously_running(manifest, was_running);
-                let _ = remove_modpack_update_workspace(&self.instance_root, &staging_path);
-                return Err(format!(
-                    "the modpack update safety backup failed, so no update files were changed: {error}{}",
-                    restart
-                        .err()
-                        .map(|restart| format!(
-                            "; the original server failed to restart: {restart}"
-                        ))
-                        .unwrap_or_default()
-                ));
-            }
-        };
+        // The server operation is already held. Keep the catalog locked until
+        // the new runtime is healthy or recovery has completed.
+        let _catalog = self.begin_catalog_operation(&manifest.id, "a modpack update")?;
+        let was_running = self.runtime_running_checked(manifest)?;
+        self.stop_runtime_for_files(manifest)?;
+        let before_activation = (|| {
+            let preserved =
+                preflight_modpack_activation(&data_path, &staging_path, &old_lock, &prepared.lock)?;
+            let safety_backup = self
+                .archive_data(manifest)
+                .map_err(|e| format!("the modpack safety backup failed: {e}"))?;
+            self.remove_stopped_pack_container(manifest, true)?;
+            Ok::<_, String>((preserved, safety_backup))
+        })();
+        let (preserved, safety_backup) = before_activation.map_err(|error| {
+            let restart = if was_running {
+                self.runtime_running_checked(manifest).and_then(|running| {
+                    if !running
+                        && self
+                            .exact_container_identity(&manifest.container_name)?
+                            .is_none()
+                    {
+                        return Err("the original container is missing".to_owned());
+                    }
+                    self.restart_if_previously_running(manifest, !running)
+                })
+            } else {
+                Ok(())
+            };
+            format!(
+                "no pack files were replaced: {error}{}",
+                restart
+                    .err()
+                    .map(|e| format!("; check the original server before restarting: {e}"))
+                    .unwrap_or_default()
+            )
+        })?;
         let backup_id = super::backup_id_from_path(&safety_backup);
         self.stop_console_archiver(&manifest.id);
         let mut activation: Option<ModpackActivation> = None;
         let update_result = (|| {
-            self.docker(["rm", manifest.container_name.as_str()], 60)?;
             let activated = activate_modpack_files(
                 &self.instance_root,
                 &data_path,
@@ -1107,97 +1115,56 @@ impl NativeManager {
             self.create_validation_container(&prepared.manifest, &data_path)?;
             self.docker(["start", prepared.manifest.container_name.as_str()], 90)?;
             self.wait_for_minecraft(&prepared.manifest, Duration::from_secs(20 * 60), |_| {})?;
-            self.finalize_container_restart_policy(&prepared.manifest)?;
-            if !was_running {
-                self.docker(
-                    [
-                        "stop",
-                        "--time",
-                        "45",
-                        prepared.manifest.container_name.as_str(),
-                    ],
-                    75,
-                )?;
+            std::thread::sleep(Duration::from_secs(3));
+            let state = self.container_startup_state(&prepared.manifest.container_name)?;
+            if !state.running || state.restarting || state.restart_count != 0 {
+                return Err("the updated server did not stay running after first boot".to_owned());
             }
+            self.wait_for_minecraft(&prepared.manifest, Duration::from_secs(30), |_| {})?;
+            if !was_running {
+                self.stop_runtime_for_files(&prepared.manifest)?;
+            }
+            self.finalize_container_restart_policy(&prepared.manifest)?;
             Ok::<(), String>(())
         })();
 
         if let Err(error) = update_result {
-            let _ = self.docker(
-                ["rm", "--force", prepared.manifest.container_name.as_str()],
-                60,
-            );
-            let mut failed_update_recovery = None;
-            let rollback_error = activation.as_ref().and_then(|activation| {
-                match self.restore_modpack_safety_backup(
-                    manifest,
-                    &data_path,
-                    &safety_backup,
-                ) {
-                    Ok(recovery) => {
-                        failed_update_recovery = Some(recovery);
-                        None
-                    }
-                    Err(full_restore) => {
-                        let managed_restore = rollback_modpack_files(&data_path, activation);
-                        Some(match managed_restore {
-                            Ok(()) => format!(
-                                "the full data rollback needs attention: {full_restore}; pack-managed files were restored, and safety backup {backup_id} remains available"
-                            ),
-                            Err(managed_restore) => format!(
-                                "the full data rollback needs attention: {full_restore}; pack-file rollback also failed: {managed_restore}"
-                            ),
-                        })
-                    }
-                }
-            });
-            let _ = write_manifest(&self.manifest_path(&manifest.id)?, manifest);
-            let recreate = self.create_container(manifest, &data_path);
-            let restart = recreate.and_then(|()| {
-                if was_running {
-                    self.docker(["start", manifest.container_name.as_str()], 90)?;
-                    self.wait_for_minecraft(manifest, Duration::from_secs(20 * 60), |_| {})?;
-                }
-                Ok(())
-            });
+            // Even a partially completed activation can have changed the data.
+            // Never launch the old loader against a partially migrated world.
+            let recovery = (|| {
+                self.stop_runtime_for_files(&prepared.manifest)?;
+                self.remove_stopped_pack_container(&prepared.manifest, false)?;
+                let failed = self.restore_modpack_safety_backup(manifest, &data_path, &safety_backup)?;
+                write_manifest(&self.manifest_path(&manifest.id)?, manifest)?;
+                self.create_container(manifest, &data_path)?;
+                Ok::<_, String>(failed)
+            })().map_err(|recovery| format!(
+                "modpack update failed: {error}; recovery incomplete: {recovery}; keep safety backup {backup_id} and recovery files, check the server before starting it"
+            ))?;
+            let restart = self.restart_if_previously_running(manifest, was_running);
             let archiver = self.ensure_console_archiver(manifest);
-            let _ = remove_modpack_update_workspace(&self.instance_root, &staging_path);
-            let rollback_summary = if activation.is_none() {
-                "no update files remained active"
-            } else if rollback_error.is_none() {
-                "Helix restored the complete pre-update backup"
-            } else {
-                "the automatic rollback needs attention"
-            };
             return Err(format!(
-                "the modpack update failed validation; {rollback_summary}: {error}{}{}{}{}; safety backup {backup_id} remains available",
-                rollback_error
-                    .map(|rollback| format!("; file rollback needs attention: {rollback}"))
-                    .unwrap_or_default(),
+                "the modpack update failed validation; Helix restored the complete pre-update backup: {error}{}{}; failed update files were retained in {}; safety backup {backup_id} remains available",
                 restart
                     .err()
-                    .map(|restart| format!("; the previous server failed to restart: {restart}"))
+                    .map(|e| format!("; previous server failed to restart: {e}"))
                     .unwrap_or_default(),
                 archiver
                     .err()
-                    .map(|archiver| format!("; console archiving failed to resume: {archiver}"))
+                    .map(|e| format!("; console archiving failed to resume: {e}"))
                     .unwrap_or_default(),
-                failed_update_recovery
-                    .map(|recovery| format!(
-                        "; failed update files were retained in {}",
-                        recovery.display()
-                    ))
-                    .unwrap_or_default()
+                recovery.display()
             ));
         }
 
-        if let Some(activation) = activation {
-            remove_modpack_update_workspace(&self.instance_root, &activation.rollback_root)?;
-        }
-        remove_modpack_update_workspace(&self.instance_root, &staging_path)?;
+        let cleanup_error = activation.and_then(|a| {
+            remove_modpack_update_workspace(&self.instance_root, &a.rollback_root).err()
+        });
         let retention = self.enforce_backup_retention(manifest, &backup_id);
-        self.ensure_console_archiver(&prepared.manifest)?;
+        let archiver_error = self.ensure_console_archiver(&prepared.manifest).err();
         Ok(json!({
+            "cleanup_error": cleanup_error,
+            "archiver_error": archiver_error,
             "updated": true,
             "already_current": false,
             "provider": installed.provider,
@@ -1214,9 +1181,29 @@ impl NativeManager {
             "runtime_validation_performed": true,
             "previous_state_restored": !was_running,
             "preserved_local_files": preserved.len(),
+            "excluded_client_only_files": prepared.excluded_client_only_files,
             "retention_trashed": retention.as_ref().ok().cloned().unwrap_or_default(),
             "retention_error": retention.err()
         }))
+    }
+
+    fn remove_stopped_pack_container(
+        &self,
+        manifest: &InstanceManifest,
+        required: bool,
+    ) -> Result<(), String> {
+        let name = &manifest.container_name;
+        if !required && self.exact_container_identity(name)?.is_none() {
+            return Ok(());
+        }
+        let identity = self.docker(["container", "inspect", "--format",
+            r#"{{.Id}}|{{index .Config.Labels "io.helix.managed"}}|{{index .Config.Labels "io.helix.instance"}}|{{.State.Running}}"#, name], 20)?;
+        let id = stopped_pack_container_id(&identity, &manifest.id)?;
+        self.docker(["rm", id], 60)?;
+        if self.exact_container_identity(name)?.is_some() {
+            return Err("the modpack container was replaced during removal".to_owned());
+        }
+        Ok(())
     }
 
     pub(super) fn restore_modpack_safety_backup(
@@ -1245,70 +1232,51 @@ impl NativeManager {
             manifest.id,
             Uuid::new_v4().simple()
         ));
-        fs::rename(data_path, &recovery)
-            .map_err(|_| "could not stage the failed update for full rollback".to_owned())?;
-        if let Err(error) = sync_directory(&self.instance_root) {
-            fs::rename(&recovery, data_path).map_err(|_| {
-                format!(
-                    "{error}; the failed update could not be put back from {}",
-                    recovery.display()
-                )
-            })?;
-            return Err(error);
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        if !fs::symlink_metadata(&failed_root).is_ok_and(|m| m.is_dir()) {
+            return Err("the failed update directory is unsafe".to_owned());
         }
-
+        fs::create_dir(&recovery)
+            .map_err(|_| "could not create the full rollback directory".to_owned())?;
         let restore = (|| {
-            fs::create_dir(data_path)
-                .map_err(|_| "could not create the full rollback directory".to_owned())?;
-            fs::set_permissions(data_path, fs::Permissions::from_mode(0o750))
+            fs::set_permissions(&recovery, fs::Permissions::from_mode(0o750))
                 .map_err(|_| "could not protect the full rollback directory".to_owned())?;
             run_program(
                 Path::new("/usr/bin/tar"),
                 &[
                     "--extract".to_owned(),
-                    "--gzip".to_owned(),
+                    backup_extract_argument(archive),
                     "--file".to_owned(),
                     archive.to_string_lossy().into_owned(),
                     "--directory".to_owned(),
-                    data_path.to_string_lossy().into_owned(),
+                    recovery.to_string_lossy().into_owned(),
                     "--no-same-owner".to_owned(),
                     "--no-same-permissions".to_owned(),
                 ],
                 30 * 60,
             )?;
-            self.chown_instance(data_path, manifest.run_uid)?;
-            self.protect_instance_artifacts(data_path, manifest.run_uid)?;
-            sync_directory(data_path)?;
-            Ok::<(), String>(())
+            if fs::read_dir(&recovery)
+                .map_err(|_| "cannot inspect the extracted safety backup")?
+                .next()
+                .transpose()
+                .map_err(|_| "cannot read the safety backup")?
+                .is_none()
+            {
+                return Err("the modpack safety backup is empty".to_owned());
+            }
+            self.chown_instance(&recovery, manifest.run_uid)?;
+            self.protect_instance_artifacts(&recovery, manifest.run_uid)?;
+            sync_directory(&recovery)?;
+            renameat_with(CWD, data_path, CWD, &recovery, RenameFlags::EXCHANGE).map_err(|_| {
+                "could not exchange the failed pack and the restored backup".to_owned()
+            })
         })();
         if let Err(error) = restore {
-            let partial = failed_root.join(format!(
-                "modpack-update-partial-{}-{}",
-                manifest.id,
-                Uuid::new_v4().simple()
-            ));
-            let partial_move = if data_path.exists() {
-                fs::rename(data_path, &partial).map_err(|_| {
-                    "could not move the partial full rollback into recovery".to_owned()
-                })
-            } else {
-                Ok(())
-            };
-            if let Err(partial_move) = partial_move {
-                return Err(format!(
-                    "{error}; {partial_move}; the pre-rollback data remains at {}",
-                    recovery.display()
-                ));
-            }
-            fs::rename(&recovery, data_path).map_err(|_| {
-                format!(
-                    "{error}; the updated data could not be put back from {}",
-                    recovery.display()
-                )
-            })?;
-            sync_directory(&self.instance_root)?;
+            let _ = fs::remove_dir_all(&recovery);
             return Err(error);
         }
+        sync_directory(&failed_root)?;
+        sync_directory(&self.instance_root)?;
         Ok(recovery)
     }
 
@@ -1550,6 +1518,7 @@ impl NativeManager {
         Ok(PreparedModpackUpdate {
             manifest: updated,
             lock,
+            excluded_client_only_files: Vec::new(),
         })
     }
 
@@ -1609,6 +1578,7 @@ impl NativeManager {
         let pack = read_curseforge_manifest(&archive_path)?;
         require_compatible_modpack_line(installed, &pack.minecraft_version, &pack.loader)?;
 
+        let mut excluded_client_only_files = Vec::new();
         {
             let (server_pack, _, server_pack_size) =
                 self.resolve_curseforge_server_pack(project_id, &file)?;
@@ -1637,6 +1607,11 @@ impl NativeManager {
                     .saturating_add(DISK_HEADROOM_BYTES),
             )?;
             extract_curseforge_server_pack(&server_pack_path, staging_path, &extraction, deadline)?;
+            // A legacy inventory must describe the original, unfiltered release.
+            if version_id != installed.version_id {
+                excluded_client_only_files =
+                    exclude_client_mods(staging_path, &extraction, deadline)?;
+            }
             fs::remove_file(&server_pack_path)
                 .map_err(|_| "could not remove the verified CurseForge server pack".to_owned())?;
         }
@@ -1693,6 +1668,7 @@ impl NativeManager {
         Ok(PreparedModpackUpdate {
             manifest: updated,
             lock,
+            excluded_client_only_files,
         })
     }
 
@@ -2831,6 +2807,70 @@ fn inspect_curseforge_server_pack(
     })
 }
 
+// Only inspect freshly extracted publisher files. A filename, loader display
+// test or dependency side alone says nothing reliable about server support.
+fn exclude_client_mods(
+    staging: &Path,
+    plan: &CurseforgeServerPackPlan,
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
+    let mut excluded = Vec::new();
+    for entry in &plan.entries {
+        ensure_before(deadline)?;
+        let key = entry.relative_path.to_ascii_lowercase();
+        if !key.starts_with("mods/euphoriapatcher")
+            || !key.ends_with(".jar")
+            || key.matches('/').count() != 1
+            || entry.size > 32 * 1024 * 1024
+        {
+            continue;
+        }
+        let path = staging.join(&entry.relative_path);
+        if is_euphoria_patcher(&path).unwrap_or(false) {
+            excluded.push(entry.relative_path.clone());
+        }
+    }
+    if excluded.len() >= plan.mod_jar_count {
+        return Err("the CurseForge server pack contains no remaining server mods".to_owned());
+    }
+    for relative in &excluded {
+        fs::remove_file(staging.join(relative))
+            .map_err(|_| "could not exclude a client mod from the staged pack".to_owned())?;
+    }
+    Ok(excluded)
+}
+
+fn is_euphoria_patcher(path: &Path) -> Option<bool> {
+    const LIMIT: u64 = 256 * 1024;
+    let mut jar = ZipArchive::new(File::open(path).ok()?).ok()?;
+    let mut ids = Vec::new();
+    for name in [
+        "META-INF/neoforge.mods.toml",
+        "META-INF/mods.toml",
+        "fabric.mod.json",
+    ] {
+        let Ok(entry) = jar.by_name(name) else {
+            continue;
+        };
+        let mut body = String::new();
+        if entry.size() > LIMIT
+            || entry.take(LIMIT + 1).read_to_string(&mut body).ok()? as u64 > LIMIT
+        {
+            return None;
+        }
+        if name == "fabric.mod.json" {
+            let metadata: Value = serde_json::from_str(&body).ok()?;
+            ids.push(metadata.get("id")?.as_str()?.to_owned());
+        } else {
+            let metadata: toml::Table = toml::from_str(&body).ok()?;
+            for item in metadata.get("mods")?.as_array()? {
+                ids.push(item.get("modId")?.as_str()?.to_owned());
+            }
+        }
+    }
+    Some(!ids.is_empty() && ids.iter().all(|id| id == "euphoria_patcher"))
+}
+
 fn extract_curseforge_server_pack(
     archive_path: &Path,
     destination: &Path,
@@ -3113,6 +3153,19 @@ fn validate_lock_identity(lock: &ModpackLock, installed: &InstalledModpack) -> R
         );
     }
     Ok(())
+}
+
+fn stopped_pack_container_id<'a>(identity: &'a str, expected: &str) -> Result<&'a str, String> {
+    let mut fields = identity.trim().split('|');
+    let id = fields.next().unwrap_or_default();
+    if id.len() == 64
+        && id.bytes().all(|c| c.is_ascii_hexdigit())
+        && fields.eq(["true", expected, "false"])
+    {
+        Ok(id)
+    } else {
+        Err("could not verify the stopped modpack container; no container was removed".to_owned())
+    }
 }
 
 fn remove_modpack_update_workspace(root: &Path, workspace: &Path) -> Result<(), String> {
@@ -3623,6 +3676,7 @@ mod tests {
             created_at_unix_ms: 1,
             unix_args: None,
             backup_keep_count: 0,
+            backup_compression: BackupCompression::Gzip,
             backup_keep_days: 0,
             backup_trash_days: None,
             custom_address: None,
@@ -3651,6 +3705,20 @@ mod tests {
         fs::write(data.join("world/level.dat"), b"migrated world").expect("migrated world");
         fs::remove_file(data.join("mods/old.jar")).expect("remove old mod");
         fs::write(data.join("mods/new.jar"), b"new mod").expect("new mod");
+        let damaged = backup_directory.join("1788506432789.tar.gz");
+        let bytes = fs::read(&archive).unwrap();
+        fs::write(&damaged, &bytes[..bytes.len() - 8]).unwrap();
+        assert!(
+            manager
+                .restore_modpack_safety_backup(&manifest, &data, &damaged)
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(data.join("world/level.dat")).unwrap(),
+            b"migrated world"
+        );
+        assert!(data.join("mods/new.jar").is_file());
+        assert!(!data.join("mods/old.jar").exists());
         let recovery = manager
             .restore_modpack_safety_backup(&manifest, &data, &archive)
             .expect("full rollback");
@@ -3685,6 +3753,86 @@ mod tests {
         let error = preflight_modpack_activation(&data, &staging, &old_lock, &new_lock)
             .expect_err("changed executable must fail closed");
         assert!(error.contains("locally changed executable"));
+    }
+
+    #[test]
+    fn curseforge_filter_requires_confirmed_client_identity_and_preserves_other_mods() {
+        let temp = tempfile::tempdir().unwrap();
+        let staging = temp.path();
+        fs::create_dir(staging.join("mods")).unwrap();
+        let mut entries = Vec::new();
+        for (name, metadata) in [
+            (
+                "EuphoriaPatcher-1.11.2-r5.10-neoforge",
+                "[[mods]]\nmodId=\"euphoria_patcher\" # Mod ID\ndisplayTest=\"IGNORE_ALL_VERSION\"",
+            ),
+            (
+                "EuphoriaPatcher-extra",
+                "[[mods]]\nmodId='other'\ndisplayTest='IGNORE_ALL_VERSION'",
+            ),
+            (
+                "EuphoriaPatcher-combined",
+                "[[mods]]\nmodId='euphoria_patcher'\n[[mods]]\nmodId='server_mod'",
+            ),
+            ("EuphoriaPatcher-unreadable", "not valid metadata"),
+        ] {
+            let relative_path = format!("mods/{name}.jar");
+            let mut jar = ZipWriter::new(File::create(staging.join(&relative_path)).unwrap());
+            jar.start_file("META-INF/neoforge.mods.toml", SimpleFileOptions::default())
+                .unwrap();
+            jar.write_all(metadata.as_bytes()).unwrap();
+            let size = jar.finish().unwrap().metadata().unwrap().len();
+            entries.push(CurseforgeServerPackEntry {
+                relative_path,
+                size,
+                archive_index: entries.len(),
+            });
+        }
+        let mut plan = CurseforgeServerPackPlan {
+            entries,
+            mod_jar_count: 1,
+            skipped_helix_owned_files: 0,
+            unpacked_bytes: 0,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let others = plan.entries.split_off(1);
+        assert!(exclude_client_mods(staging, &plan, deadline).is_err());
+        assert!(staging.join(&plan.entries[0].relative_path).exists());
+        plan.entries.extend(others);
+        plan.mod_jar_count = plan.entries.len();
+        let skipped = exclude_client_mods(staging, &plan, deadline).unwrap();
+        assert_eq!(skipped, vec![plan.entries[0].relative_path.clone()]);
+        assert!(!staging.join(&skipped[0]).exists());
+        assert!(
+            plan.entries[1..]
+                .iter()
+                .all(|e| staging.join(&e.relative_path).exists())
+        );
+        assert_eq!(
+            build_modpack_lock(staging, &installed("new"))
+                .unwrap()
+                .managed_files
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn removal_requires_the_exact_stopped_managed_container() {
+        let id = "b".repeat(64);
+        assert_eq!(
+            stopped_pack_container_id(&format!("{id}|true|game|false\n"), "game").unwrap(),
+            id
+        );
+        for wrong in [
+            "false|game|false",
+            "true|other|false",
+            "true|game|true",
+            "true|game|false|extra",
+        ] {
+            assert!(stopped_pack_container_id(&format!("{id}|{wrong}"), "game").is_err());
+        }
+        assert!(stopped_pack_container_id("game|true|game|false", "game").is_err());
     }
 
     #[test]

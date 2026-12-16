@@ -2462,7 +2462,7 @@ function ServerActionDialog({
       <div class="dialog-copy">
         <p>
           {action === "update" && modpack !== null
-            ? `Helix will download and verify the newest compatible ${modpackCatalogName(modpack.provider)} release, stop the server cleanly, and create a full backup before changing any pack files. Worlds, player data, server settings, and locally edited configuration stay in place. Helix then validates a real startup and automatically restores the previous version if it fails.`
+            ? `Helix will download and verify the newest compatible ${modpackCatalogName(modpack.provider)} release, stop the server cleanly, and create a full backup before changing any pack files. Worlds, player data, server settings, and locally edited configuration stay in place. Helix checks startup twice. If startup fails, Helix tries to restore the full backup. If recovery is incomplete, check the job in the bell menu before restarting.`
             : serverActionDescription(server, action)}
         </p>
         {action === "update" && modpack !== null && (
@@ -4661,6 +4661,7 @@ function BackupsPanel({
   const [keepPolicy, setKeepPolicy] = useState<ServerBackupKeepPolicy | null>(
     null,
   );
+  const [compressionDraft, setCompressionDraft] = useState<"gzip" | "zstd">("gzip");
   const [keepCountDraft, setKeepCountDraft] = useState("0");
   const [keepDaysDraft, setKeepDaysDraft] = useState("0");
   const [trashDaysDraft, setTrashDaysDraft] = useState("7");
@@ -4699,6 +4700,7 @@ function BackupsPanel({
       setTrash(catalog.trash);
       setTrashPolicy(catalog.trashPolicy);
       setKeepPolicy(catalog.policy);
+      setCompressionDraft(catalog.policy.compression);
       setKeepCountDraft(String(catalog.policy.keepCount));
       setKeepDaysDraft(String(catalog.policy.keepDays));
       setTrashDaysDraft(String(catalog.trashPolicy.purgeAfterDays));
@@ -4733,7 +4735,7 @@ function BackupsPanel({
         <div>
           <h2>
             Backups{" "}
-            <InfoTip text="A running Minecraft server is backed up while players stay connected; other games stop briefly. Logs, crash reports, and caches are left out. Count and age limits move the oldest extras to trash, and the trash empties itself after the days you choose." />
+            <InfoTip text="Java Minecraft can stay online when its console confirms the save. Other games, including Calcite, stop during capture. Each archive passes an integrity check before it appears here." />
           </h2>
           <p>Local archives with the matching Helix server definition.</p>
         </div>
@@ -4784,12 +4786,17 @@ function BackupsPanel({
             setPolicyBusy(true);
             setError(null);
             const trashChanged = trashPolicy === null || trashDays !== trashPolicy.purgeAfterDays;
-            void setServerBackupPolicy(server.id, keepCount, keepDays, csrfToken, trashChanged ? trashDays : undefined)
+            void setServerBackupPolicy(
+              server.id, keepCount, keepDays, csrfToken,
+              trashChanged ? trashDays : undefined,
+              compressionDraft !== keepPolicy.compression ? compressionDraft : undefined,
+            )
               .then((catalog) => {
                 setBackups(catalog.backups);
                 setTrash(catalog.trash);
                 setTrashPolicy(catalog.trashPolicy);
                 setKeepPolicy(catalog.policy);
+                setCompressionDraft(catalog.policy.compression);
                 setKeepCountDraft(String(catalog.policy.keepCount));
                 setKeepDaysDraft(String(catalog.policy.keepDays));
                 setTrashDaysDraft(String(catalog.trashPolicy.purgeAfterDays));
@@ -4801,8 +4808,19 @@ function BackupsPanel({
               .finally(() => setPolicyBusy(false));
           }}
         >
-          <h3 class="backup-policy__title">Automatic cleanup</h3>
+          <h3 class="backup-policy__title">Backup settings</h3>
           <div>
+            <label>
+              <span>New archives</span>
+              <select
+                value={compressionDraft}
+                disabled={policyBusy || (!keepPolicy.zstdAvailable && compressionDraft === "gzip")}
+                onChange={(event) => setCompressionDraft(event.currentTarget.value === "zstd" ? "zstd" : "gzip")}
+              >
+                <option value="gzip">Gzip (.tar.gz)</option>
+                <option value="zstd" disabled={!keepPolicy.zstdAvailable}>Zstandard (.tar.zst)</option>
+              </select>
+            </label>
             <label>
               <span>
                 Keep the newest{" "}
@@ -4855,10 +4873,18 @@ function BackupsPanel({
               </span>
             </label>
           </div>
+          {!keepPolicy.zstdAvailable && (
+            <p role={keepPolicy.compression === "zstd" ? "alert" : undefined}>
+              Install zstd on the host to create or restore Zstandard archives.
+            </p>
+          )}
+          {compressionDraft === "zstd" && (
+            <p>Check that your off-drive backup tools include .tar.zst files. Existing archives keep their format.</p>
+          )}
           <p>{keepPolicy.note}</p>
           <div class="backup-policy__actions">
             <button class="button button--quiet" type="submit" disabled={policyBusy}>
-              {policyBusy ? "Saving…" : "Save cleanup rules"}
+              {policyBusy ? "Saving…" : "Save backup settings"}
             </button>
             <button
               class="button button--quiet"
@@ -4923,7 +4949,7 @@ function BackupsPanel({
             <div>
               <strong>{formatTimestamp(backup.createdAtUnixMs)}</strong>
               <small>
-                {formatBytes(backup.sizeBytes)} ·{" "}
+                {formatBytes(backup.sizeBytes)} · {backup.compression === "zstd" ? "Zstandard" : "Gzip"} ·{" "}
                 {backup.definitionPresent ? "Restorable" : "Archive only"}
               </small>
             </div>
@@ -5014,7 +5040,7 @@ function BackupsPanel({
                     {formatTimestamp(item.createdAtUnixMs ?? item.trashedAtUnixMs)}
                   </strong>
                   <small>
-                    {formatBytes(item.sizeBytes)}
+                    {formatBytes(item.sizeBytes)} · {item.compression === "zstd" ? "Zstandard" : "Gzip"}
                     {item.createdAtUnixMs !== null &&
                       ` · deleted ${formatTimestamp(item.trashedAtUnixMs)}`}
                     {item.definitionPresent ? "" : " · archive only"}

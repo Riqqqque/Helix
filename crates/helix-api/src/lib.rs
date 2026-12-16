@@ -1739,6 +1739,8 @@ struct BackupPolicyBody {
     keep_days: u16,
     #[serde(default)]
     trash_days: Option<u16>,
+    #[serde(default)]
+    compression: Option<helix_privd::BackupCompression>,
 }
 
 #[derive(Deserialize)]
@@ -3242,6 +3244,7 @@ async fn set_server_backup_policy(
             keep_count: body.keep_count,
             keep_days: body.keep_days,
             trash_days: body.trash_days,
+            compression: body.compression,
         },
     )
     .await

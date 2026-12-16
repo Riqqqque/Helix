@@ -575,7 +575,16 @@ export interface ConsoleResult {
   completedAtUnixMs: number;
 }
 
+export type BackupCompression = 'gzip' | 'zstd';
+
+function backupCompression(value: unknown): BackupCompression {
+  if (value === undefined || value === 'gzip') return 'gzip';
+  if (value === 'zstd') return value;
+  throw new Error('Unknown backup compression');
+}
+
 export interface ServerBackup {
+  compression: BackupCompression;
   id: string;
   createdAtUnixMs: number;
   sizeBytes: number;
@@ -591,12 +600,15 @@ export interface ServerBackupCatalog {
 }
 
 export interface ServerBackupKeepPolicy {
+  compression: BackupCompression;
+  zstdAvailable: boolean;
   keepCount: number;
   keepDays: number;
   note: string;
 }
 
 export interface ServerBackupTrash {
+  compression: BackupCompression;
   trashId: string;
   trashedAtUnixMs: number;
   /** When the backup itself was made; null from brokers before 1.4. */
@@ -1185,9 +1197,10 @@ export function parseBackupCatalog(value: unknown): ServerBackupCatalog {
   const policy = expectRecord(root.trash_policy, 'backup trash policy');
   return {
     instanceId: expectString(root, 'instance_id', 'backup catalog'),
-    backups: array(root, 'backups', 'backup catalog', 2_000).map((entry) => {
+    backups: array(root, 'backups', 'backup catalog', 2_048).map((entry) => {
       const backup = expectRecord(entry, 'server backup');
       return {
+        compression: backupCompression(backup.compression),
         id: backupId(backup, 'id', 'server backup'),
         createdAtUnixMs: number(backup, 'created_at_unix_ms'),
         sizeBytes: number(backup, 'size_bytes'),
@@ -1197,6 +1210,7 @@ export function parseBackupCatalog(value: unknown): ServerBackupCatalog {
     trash: array(root, 'trash', 'backup catalog', 2_048).map((entry) => {
       const trash = expectRecord(entry, 'deleted backup');
       return {
+        compression: backupCompression(trash.compression),
         trashId: trashId(trash, 'trash_id', 'deleted backup'),
         trashedAtUnixMs: number(trash, 'trashed_at_unix_ms'),
         createdAtUnixMs: typeof trash.created_at_unix_ms === 'number' ? trash.created_at_unix_ms : null,
@@ -1217,10 +1231,12 @@ export function parseBackupCatalog(value: unknown): ServerBackupCatalog {
 
 function parseBackupKeepPolicy(value: unknown): ServerBackupKeepPolicy {
   if (value === undefined || value === null) {
-    return { keepCount: 0, keepDays: 0, note: 'Helix keeps every backup until you delete one.' };
+    return { compression: 'gzip', zstdAvailable: false, keepCount: 0, keepDays: 0, note: 'Helix keeps every backup until you delete one.' };
   }
   const policy = expectRecord(value, 'backup keep policy');
   return {
+    compression: backupCompression(policy.compression),
+    zstdAvailable: policy.zstd_available === true,
     keepCount: expectNumber(policy, 'keep_count', 'backup keep policy', { integer: true, minimum: 0, maximum: 50 }),
     keepDays: expectNumber(policy, 'keep_days', 'backup keep policy', { integer: true, minimum: 0, maximum: 365 }),
     note: expectString(policy, 'note', 'backup keep policy'),
@@ -1670,8 +1686,10 @@ export function setServerBackupPolicy(
   keepDays: number,
   csrfToken: string,
   trashDays?: number,
+  compression?: BackupCompression,
 ): Promise<ServerBackupCatalog> {
-  const body: Record<string, number> = { keep_count: keepCount, keep_days: keepDays };
+  const body: Record<string, number | BackupCompression> = { keep_count: keepCount, keep_days: keepDays };
+  if (compression !== undefined) body.compression = compression;
   if (trashDays !== undefined) body.trash_days = trashDays;
   return requestJson(
     `/api/v1/servers/${encodeURIComponent(id)}/backup-policy`,

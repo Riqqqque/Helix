@@ -103,8 +103,9 @@ returns `changes` (each with `path`, `kind`, `size`, `sha256`, `revision`,
 discards one change. Leave out `path` to discard everything. For tokens,
 `pending_list` needs `files.read` and `pending_discard` needs `files.write`.
 
-Restoring a backup discards all staged changes for that server, because they
-were made against files the restore replaces.
+A successful restore discards staged changes for that server because those
+edits belong to the old files. If the restore fails and Helix rolls back,
+it puts the staged changes back with the original files.
 
 ## Installing on Start and Restart
 
