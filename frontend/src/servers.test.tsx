@@ -323,7 +323,9 @@ describe('Servers route', () => {
     expect(serverActionDescription(nativeServer, 'kill')).toContain('when Stop is stuck');
     expect(serverActionDescription(ampServer, 'kill')).toContain('cannot force-kill AMP');
     expect(serverActionDescription(nativeServer, 'backup')).toContain('Players stay connected');
-    expect(serverActionDescription({ ...nativeServer, status: 'offline' }, 'backup')).toContain('stop Survival briefly');
+    expect(serverActionDescription({ ...nativeServer, status: 'offline' }, 'backup')).toContain('will stay stopped');
+    expect(serverActionDescription({ ...nativeServer, status: 'starting' }, 'backup')).toContain('check the server state');
+    expect(serverActionDescription({ ...nativeServer, software: 'calcite' }, 'backup')).toContain('stop Survival briefly');
     const vrising: ManagedServer = { ...nativeServer, kind: 'vrising' };
     expect(serverActionDescription(vrising, 'restart')).toContain('ready marker');
     expect(serverActionDescription(vrising, 'restart')).not.toContain('Minecraft health check');

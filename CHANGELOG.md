@@ -4,6 +4,13 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.16.2 - 2026-12-15
+
+- The backup dialog explains that a stopped server stays stopped. After
+  verification it confirms the backup and links to it.
+- Backup and modpack download counters now use readable sizes such as
+  512 MiB and 1.5 GiB.
+
 ## 1.16.1 - 2026-12-15
 
 - **Back up and update** shows which part of a Minecraft modpack update is

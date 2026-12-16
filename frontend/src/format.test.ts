@@ -3,8 +3,17 @@ import {
   calculatePercent,
   formatBytes,
   formatDuration,
+  formatJobStage,
   formatPercent,
 } from './format';
+
+describe('formatJobStage', () => {
+  it('keeps the stage and makes byte counters readable', () => {
+    expect(formatJobStage('Writing the Zstandard backup · 1572864 KiB written')).toBe('Writing the Zstandard backup · 1.5 GiB written');
+    expect(formatJobStage('Downloading · 512 of 2048 KiB')).toBe('Downloading · 512 KiB of 2 MiB');
+    expect(formatJobStage('Recovery · 100 KiB left')).toBe('Recovery · 100 KiB left');
+  });
+});
 
 describe('formatBytes', () => {
   it('formats binary units without overstating precision', () => {

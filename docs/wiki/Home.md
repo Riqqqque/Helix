@@ -33,13 +33,16 @@
 
 ## Which version do I have?
 
-This wiki tracks the **1.16.1 source**. The installer normally downloads the
+This wiki tracks the **1.16.2 source**. The installer normally downloads the
 [latest published release](https://github.com/Riqqqque/Helix/releases/latest). A change can appear in the
 source and the wiki before your installation has it. Compare the version on
 your host with [release history](https://github.com/Riqqqque/Helix/wiki/Roadmap-and-Status) before following a
 new procedure.
 
-### In the 1.16.1 source
+### In the 1.16.2 source
+
+- The backup confirmation explains when a server stays stopped. Size
+  counters switch units as the archive or download grows.
 
 - Follow the current step of a [modpack update](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#updating-a-modpack)
   and see how long the job has run. Check the [bell menu](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#the-bell-menu)

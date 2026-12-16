@@ -1,7 +1,7 @@
 # Calcite for Minecraft Java Edition
 
 [Calcite](https://calcitemc.com/) is a Minecraft Java Edition server written in
-[Calx](https://github.com/ellipog/calx). Helix 1.16.1 uses the official
+[Calx](https://github.com/ellipog/calx). Helix 1.16.2 uses the official
 [ellipog/Calcite nightly from December 14, 2026](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-14).
 Players connect with **Minecraft Java Edition 26.4**. The server runs without
 a JVM.

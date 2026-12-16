@@ -23,7 +23,7 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
-## Changes in the 1.16.1 source
+## Changes in the 1.16.2 source
 
 The [latest published release](https://github.com/Riqqqque/Helix/releases/latest) determines what
 the standard installer fetches. The source tree can be ahead of that tag.
@@ -35,6 +35,7 @@ Check the installed version before relying on these features.
   shows how long a job has run, when it reported progress and when the
   dashboard last heard from Helix.
 - Backup jobs report the growing archive size and the verification step.
+  The dialog explains that a stopped server stays stopped.
 
 ### Backup and recovery in 1.16.0
 
@@ -85,6 +86,7 @@ Check the installed version before relying on these features.
 
 | Release | Highlights |
 | --- | --- |
+| 1.16.2 | Accurate backup confirmations and readable progress counters |
 | 1.16.1 | Modpack update steps, backup progress and the time since Helix last replied |
 | 1.16.0 | Modpack update safeguards, per-server compression, staged restores and resumable downloads |
 | 1.15.1 | Separate drafts per server, console and Home layout fixes, and timed notifications |

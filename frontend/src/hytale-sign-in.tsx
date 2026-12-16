@@ -1,3 +1,4 @@
+import { formatJobStage } from './format';
 import { CopyButton } from './copy-button';
 import { safeHytaleUrl, type HytaleAuthPrompt } from './control-api';
 import { Icon } from './icons';
@@ -12,7 +13,7 @@ const STAGE_LINK = /https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9./?=&_%:~+-]*/u;
 export function StageText({ text }: { text: string }) {
   const match = STAGE_LINK.exec(text);
   const url = match === null ? null : safeHytaleUrl(match[0]);
-  if (match === null || url === null) return <>{text}</>;
+  if (match === null || url === null) return <>{formatJobStage(text)}</>;
   return (
     <>
       {text.slice(0, match.index)}

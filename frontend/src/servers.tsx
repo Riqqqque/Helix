@@ -93,6 +93,7 @@ import {
 import {
   formatBytes,
   formatDuration,
+  formatJobStage,
   formatPercent,
   formatTimestamp,
 } from "./format";
@@ -1033,8 +1034,12 @@ export function serverActionDescription(
       ? "Helix will stop the server, back it up, stage and verify the new build, then restart and health-check Minecraft. If validation fails, Helix puts the old build back."
       : "Helix will back up and stage the verified build while keeping this server stopped. Its first later startup is not automatically health-validated or rolled back.";
   }
-  if (server.kind === "minecraft" && server.status === "online" && !isNativeMinecraft(server.software))
-    return `Players stay connected: Helix pauses world saving, archives ${server.name}, then turns saving back on. If the console does not answer, Helix stops the server briefly instead.`;
+  if (server.status === "offline")
+    return `Helix will back up ${server.name} and verify the archive. The server will stay stopped.`;
+  if (server.status !== "online")
+    return "Helix will check the server state before backing up. A stopped server stays stopped.";
+  if (server.kind === "minecraft" && !isNativeMinecraft(server.software))
+    return `Players stay connected during a live backup. Helix pauses saving, archives ${server.name}, then resumes saving before verification. If the console does not respond, Helix stops the server and restarts it after capture.`;
   return `Helix will stop ${server.name} briefly, archive a consistent copy, then bring it back online.`;
 }
 
@@ -2361,7 +2366,7 @@ function ServerActionDialog({
               size={26}
             />
           </div>
-          <strong role="status">{job.stage}</strong>
+          <strong role="status">{formatJobStage(job.stage)}</strong>
           {active ? (
             <>
               <span>
@@ -2390,11 +2395,15 @@ function ServerActionDialog({
                       : updateDetail?.runtime_validation_performed !== true || backupId === null
                         ? `${server.name} finished the update.`
                         : `${server.name} passed both startup checks.${updateDetail?.previous_state_restored === true ? " The server is stopped again." : ""} The safety backup is ready to restore.`
-                    : pendingError !== null
-                      ? `${server.name} is ready, but its staged file changes were not installed: ${pendingError}`
-                      : appliedCount > 0
-                        ? `${server.name} is ready with ${appliedCount} staged change${appliedCount === 1 ? "" : "s"} installed.`
-                        : `${server.name} is ready.`
+                    : effectiveAction === "backup"
+                      ? updateDetail?.mode === "offline"
+                        ? `Helix verified the backup of ${server.name}. The server stayed stopped.`
+                        : `Helix verified the backup of ${server.name}.`
+                      : pendingError !== null
+                        ? `${server.name} is ready, but its staged file changes were not installed: ${pendingError}`
+                        : appliedCount > 0
+                          ? `${server.name} is ready with ${appliedCount} staged change${appliedCount === 1 ? "" : "s"} installed.`
+                          : `${server.name} is ready.`
                   : (job.error ?? "Helix could not finish the action.")}
               </span>
               <small>{formatDuration(Math.max(0, (job.updatedAtUnixMs - job.createdAtUnixMs) / 1_000))} elapsed</small>
@@ -2453,7 +2462,7 @@ function ServerActionDialog({
               onClick={onViewSafetyBackup}
             >
               <Icon name="backup" size={15} />
-              View safety backup
+              {effectiveAction === "backup" ? "View backup" : "View safety backup"}
             </button>
           )}
           <button
