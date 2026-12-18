@@ -58,6 +58,10 @@ impl NativeManager {
                 settings,
             } => {
                 settings.validate(&manifest.name, false)?;
+                validate_loopback_listing(
+                    manifest.loopback_only,
+                    settings.crossplay || settings.public,
+                )?;
                 if *expected_revision != settings_revision(&original) {
                     return Err("Valheim settings changed elsewhere; reload before saving".into());
                 }

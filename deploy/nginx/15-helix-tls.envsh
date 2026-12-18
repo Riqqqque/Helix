@@ -1,0 +1,52 @@
+#!/bin/sh
+# Sourced before nginx template expansion. Host upgrades reuse the previous
+# env file, including http origins. Accept only their HTTPS equivalents.
+helix_origin() {
+    case "$1" in
+        ''|*[!A-Za-z0-9.-]*|-*) return 1 ;;
+    esac
+    case "$2" in
+        "http://$1"|"https://$1") printf 'https://%s' "$1" ;;
+        "http://$1:"*|"https://$1:"*)
+            port=${2##*:}
+            case "$port" in ''|*[!0-9]*) return 1 ;; esac
+            [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+            if [ "$port" = 443 ]; then printf 'https://%s' "$1"
+            else printf 'https://%s:%s' "$1" "$port"; fi ;;
+        *) return 1 ;;
+    esac
+}
+
+helix_san() {
+    case "$1" in *[!0-9.]*) printf 'DNS:%s' "$1" ;; *) printf 'IP:%s' "$1" ;; esac
+}
+
+HELIX_BROWSER_ORIGIN=$(helix_origin "$HELIX_GATEWAY_HOST" "$HELIX_BROWSER_ORIGIN") || exit 1
+HELIX_SECONDARY_BROWSER_ORIGIN=$(helix_origin "$HELIX_SECONDARY_GATEWAY_HOST" "$HELIX_SECONDARY_BROWSER_ORIGIN") || exit 1
+export HELIX_BROWSER_ORIGIN HELIX_SECONDARY_BROWSER_ORIGIN
+
+(
+    set -eu
+    umask 077
+    cd /var/lib/helix-tls
+    if [ ! -e identity ]; then
+        san=$(helix_san "$HELIX_GATEWAY_HOST")
+        if [ "$HELIX_SECONDARY_GATEWAY_HOST" != unused.invalid ]; then
+            san="$san,$(helix_san "$HELIX_SECONDARY_GATEWAY_HOST")"
+        fi
+        stage=$(mktemp -d .generate.XXXXXXXX)
+        trap 'rm -f "$stage/key.pem" "$stage/cert.pem"; rmdir "$stage" 2>/dev/null || true' EXIT
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+            -sha256 -days 825 -subj '/CN=Helix LAN' \
+            -addext 'basicConstraints=critical,CA:FALSE' \
+            -addext 'keyUsage=critical,digitalSignature' \
+            -addext 'extendedKeyUsage=serverAuth' -addext "subjectAltName=$san" \
+            -keyout "$stage/key.pem" -out "$stage/cert.pem"
+        mv -T "$stage" identity
+        trap - EXIT
+    fi
+    # A broken or expired identity must never trigger a silent key change.
+    test -s identity/key.pem
+    openssl x509 -in identity/cert.pem -noout -checkend 0
+    openssl x509 -in identity/cert.pem -noout -sha256 -fingerprint
+)

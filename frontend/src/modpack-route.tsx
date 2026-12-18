@@ -33,11 +33,11 @@ export function ModpackRoute(props: ModpackPickerProps & { selection: ModpackSel
     void loadModpackPicker().then((component) => {
       if (mounted) setPicker(() => component);
     }).catch(() => {
-      if (mounted) setError('The Modrinth browser could not be loaded.');
+      if (mounted) setError('The modpack browser could not be loaded.');
     });
     return () => { mounted = false; };
   }, [Picker, error]);
 
   if (Picker !== null) return <Picker {...props} />;
-  return <div class="modpack-state" role={error === null ? 'status' : 'alert'}><Icon name={error === null ? 'servers' : 'warning'} /><span>{error ?? 'Loading the Modrinth browser…'}</span>{error !== null && <button type="button" onClick={() => setError(null)}>Try again</button>}</div>;
+  return <div class="modpack-state" role={error === null ? 'status' : 'alert'}><Icon name={error === null ? 'servers' : 'warning'} /><span>{error ?? 'Loading the modpack browser…'}</span>{error !== null && <button type="button" onClick={() => setError(null)}>Try again</button>}</div>;
 }

@@ -22,6 +22,8 @@ For the wider picture, see [API and Integrations](https://github.com/Riqqqque/He
 4. Tick the servers it may manage. **Select all** ticks every server. Each
    server shows its exact ID (`helix:…`) under its name.
 5. Leave **Full access** on, or turn it off and tick individual permissions.
+   Enable **Create servers** separately to provision new instances. This lets you
+   leave the initial server list empty. Reserve at least one of the 64 slots for a new server.
 6. Choose **Create token** and copy the value.
 
 To create a token you need `system.settings.write`, `games.manage`, and
@@ -47,8 +49,10 @@ Permissions apply to every server on the token. You cannot give one server
 
 | Permission | Label | Lets the token |
 | --- | --- | --- |
-| `all` | Full access | Everything below on the token's servers, including permissions added in later Helix versions. Never host controls. |
-| `view` | View | Read status, details and capabilities; search the marketplace and read project details |
+| `all` | Full access | Manage scoped servers. Creation and simulated load need explicit grants. |
+| `create` | Create servers | Provision a server and add it to the token when its successful creation job is read. Includes pack lookup and private creation uploads. Public access also requires `network` or `all`. |
+| `benchmark` | Run benchmarks | Run simulated players on scoped benchmarks. Combine with `create` to provision a temporary Minecraft server. |
+| `view` | View | Request fresh tick metrics. Read status, details and capabilities; search the marketplace and read project details |
 | `logs` | Logs | Read recent console output, paged log history, and player analytics |
 | `files.read` | Read files | List, stat, read and download server files; list staged changes |
 | `files.write` | Write files | Create, write, make folders, move, trash, upload (every upload step), discard staged changes, and install marketplace plugins, mods and data packs |
@@ -140,6 +144,11 @@ text. See [Security and Recovery](https://github.com/Riqqqque/Helix/wiki/Securit
 
 ## Use a token from a script
 
+First [verify the HTTPS certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate).
+Use the exact gateway address and configure your client's trust store.
+For curl you can also pass `--cacert helix.pem` with the verified public
+certificate on each call. Never send a token to an HTTP address.
+
 Pass the token through an environment variable. Do not paste it into a chat,
 commit it, put it in a URL, or save it in a file the script reads. The commands
 below ask for the token without echoing it and without saving it in your shell
@@ -151,14 +160,14 @@ On Windows PowerShell:
 $s = Read-Host "Helix token" -AsSecureString
 $env:HELIX_SERVER_TOKEN = [Net.NetworkCredential]::new('', $s).Password
 Remove-Variable s
-$env:HELIX_URL = "http://192.0.2.10:3100"
+$env:HELIX_URL = "https://192.0.2.10:3100"
 ```
 
 On Linux or macOS:
 
 ```bash
 read -rs -p "Helix token: " HELIX_SERVER_TOKEN && echo && export HELIX_SERVER_TOKEN
-export HELIX_URL="http://192.0.2.10:3100"
+export HELIX_URL="https://192.0.2.10:3100"
 ```
 
 The variable lives only in that terminal session. Run your script from the same
@@ -190,8 +199,8 @@ complete examples in curl, Python and PowerShell.
 ## Safe handling
 
 - Give each tool its own token, with only the servers and permissions it needs.
-- Use HTTPS or an SSH tunnel when you can. The bundled Python client allows
-  plain HTTP for tokens only on loopback.
+- After an upgrade from HTTP, switch scripts to HTTPS before running them.
+  Rotate any token sent over an unencrypted connection.
 - File access can reveal plugin passwords and RCON settings. Console, write,
   update and Full access can change a server a lot. Give them only to tools you
   trust.

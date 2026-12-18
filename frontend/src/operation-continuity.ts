@@ -158,8 +158,11 @@ function notify(): void {
 }
 
 function operationLabel(path: string): string {
+  if (path.includes('/servers/') && path.endsWith('/player-load')) return 'Minecraft player load';
   if (path.includes('/servers/') && path.endsWith('/runtime')) return 'Server runtime change';
   if (path.includes('/marketplace/')) return 'Marketplace install';
+  if (path.endsWith('/modpacks/review')) return 'Minecraft file review';
+  if (path.endsWith('/modpacks/apply')) return 'Minecraft file import';
   if (path.includes('/modpack') && path.includes('/update')) return 'Modpack update';
   if (path.includes('/modpack')) return 'Minecraft modpack creation';
   if (path.includes('/migrate')) return 'Server copy';

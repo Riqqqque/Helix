@@ -26,8 +26,8 @@
 </p>
 
 > [!CAUTION]
-> Keep the dashboard on a network you control. Its default connection uses
-> HTTP. Never forward the dashboard port to the internet. For remote access,
+> The private gateway now uses HTTPS. Verify its certificate before signing
+> in. Never forward the dashboard port to the internet. For remote access,
 > use a [private VPN](https://github.com/Riqqqque/Helix/wiki/Getting-Started#using-helix-away-from-home).
 
 ## Start here
@@ -41,7 +41,22 @@
 | Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-## What’s new in 1.16.2
+## What’s new in 1.17.0
+
+- **HTTPS on your existing port.** Before upgrading, save unfinished edits.
+  [Verify the new certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
+  and sign in again. Switch scripts and bookmarks to `https://`.
+- **[Smart import](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#smart-import).**
+  Review a Minecraft client folder or ZIP before creating a server or changing a
+  stopped one. Helix checks the pack on a temporary world and backs up existing
+  files before replacing them. Prefer a publisher server pack for tracked updates.
+- **[Benchmark servers](https://github.com/Riqqqque/Helix/wiki/Automation-API#temporary-minecraft-benchmarks).**
+  Test a fixed seed with local simulated players. Separate permissions control
+  creation and load testing. Pending creation results survive job history rotation.
+- **Dashboard and console.** Panels refresh independently. Load older console
+  output without live updates moving your place, then choose **Jump to latest**.
+
+### Backup progress in 1.16.2
 
 Backup confirmations explain when a server stays stopped. Watch backup
 and download sizes in KiB, MiB or GiB as the job progresses.
@@ -101,8 +116,8 @@ curl -fsSL https://raw.githubusercontent.com/Riqqqque/Helix/main/scripts/install
 
 1. Confirm the private address and the network allowed to open Helix. The
    dashboard uses port `3100` by default.
-2. Wait for **Helix is running**. Open the exact address printed by the
-   installer from a browser on that network.
+2. Wait for **Helix is running**. [Verify the gateway certificate](docs/CONTAINER-DEPLOYMENT.md#verify-the-gateway-certificate)
+   and open the exact HTTPS address printed by the installer.
 3. Use the one-time token within 15 minutes to create the owner account.
    Save the password in a password manager. There’s no password reset.
 

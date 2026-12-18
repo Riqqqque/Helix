@@ -12,6 +12,8 @@ import {
   type ModpackSelection,
 } from './modpack-api';
 import './modpack.css';
+import { ClientPackPicker } from './client-pack-picker';
+import type { ClientPack } from './client-pack';
 import { isCurseforgeKeyRequired } from './curseforge-key-api';
 
 const PAGE_SIZE = 12;
@@ -36,6 +38,11 @@ function ModpackMark({ iconUrl, size = 20 }: { iconUrl: string | null; size?: nu
 
 export interface ModpackPickerProps {
   csrfToken: string;
+  importing: boolean;
+  supported: readonly string[];
+  pack: ClientPack | null;
+  onPack: (pack: ClientPack | null) => void;
+  onImporting: (open: boolean) => void;
   selection: ModpackSelection | null;
   onSelectionChange: (selection: ModpackSelection | null) => void;
   onSessionExpired: () => void;
@@ -50,10 +57,10 @@ function candidateLabel(status: string): string {
   return 'Preview';
 }
 
-export function ModpackPicker({ csrfToken, selection, onSelectionChange, onSessionExpired }: ModpackPickerProps) {
+export function ModpackPicker({ csrfToken, selection, onSelectionChange, onSessionExpired, importing, supported, pack, onPack, onImporting }: ModpackPickerProps) {
   const [query, setQuery] = useState('');
   const [offset, setOffset] = useState(0);
-  const [provider, setProvider] = useState<ModpackProvider>('modrinth');
+  const [provider, setProvider] = useState<ModpackProvider>(selection?.provider ?? 'modrinth');
   const [page, setPage] = useState<ModpackSearchPage | null>(null);
   const [detail, setDetail] = useState<ModpackProjectDetail | null>(null);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
@@ -63,6 +70,7 @@ export function ModpackPicker({ csrfToken, selection, onSelectionChange, onSessi
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
+    if (importing) return;
     const controller = new AbortController();
     setLoading(true);
     setError(null);
@@ -95,7 +103,7 @@ export function ModpackPicker({ csrfToken, selection, onSelectionChange, onSessi
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [csrfToken, offset, onSessionExpired, provider, query, retry]);
+  }, [csrfToken, importing, offset, onSessionExpired, provider, query, retry]);
 
   const openProject = async (project: ModpackSearchResult): Promise<void> => {
     setDetailLoading(true);
@@ -136,6 +144,16 @@ export function ModpackPicker({ csrfToken, selection, onSelectionChange, onSessi
       provider: detail.provider,
     });
   };
+
+  function changeSource(source: ModpackProvider | 'local') {
+    onImporting(source === 'local');
+    if (source !== 'local') setProvider(source);
+    setOffset(0);
+    setPage(null);
+    setError(null);
+    setQuery('');
+    if (selection?.provider !== source) onSelectionChange(null);
+  }
 
   if (detail !== null) {
     return (
@@ -196,13 +214,20 @@ export function ModpackPicker({ csrfToken, selection, onSelectionChange, onSessi
   return (
     <section class="modpack-browser">
       <div class="modpack-browser__intro">
-        <div><strong>Start with a modpack</strong><span>Browse server-capable packs without leaving Helix. CurseForge needs an API key in Settings → Catalogs. If you use CurseForge, this host needs a normal ISP IP. VPS and VPN exits are often blocked.</span></div>
-        <a href={provider === 'curseforge' ? 'https://www.curseforge.com/minecraft/modpacks' : 'https://modrinth.com/modpacks'} target="_blank" rel="noreferrer">{provider === 'curseforge' ? 'CurseForge catalog' : 'Modrinth catalog'} <Icon name="external" size={12} /></a>
+        <div><strong>Start with a modpack</strong><span>Choose a catalog for tracked updates. CurseForge uses the publisher’s matching server pack. Use Smart import for your own files.</span></div>
+        {!importing && <a href={provider === 'curseforge' ? 'https://www.curseforge.com/minecraft/modpacks' : 'https://modrinth.com/modpacks'} target="_blank" rel="noreferrer">{provider === 'curseforge' ? 'CurseForge catalog' : 'Modrinth catalog'} <Icon name="external" size={12} /></a>}
       </div>
-      <div class="modpack-provider-tabs" role="tablist" aria-label="Modpack catalog">
-        <button type="button" class={provider === 'modrinth' ? 'is-active' : ''} aria-selected={provider === 'modrinth'} onClick={() => { setProvider('modrinth'); setOffset(0); setPage(null); }}>Modrinth</button>
-        <button type="button" class={provider === 'curseforge' ? 'is-active' : ''} aria-selected={provider === 'curseforge'} onClick={() => { setProvider('curseforge'); setOffset(0); setPage(null); }}>CurseForge</button>
+      <div class="modpack-provider-tabs" role="group" aria-label="Modpack source">
+        {(['modrinth', 'curseforge', 'local'] as const).map(source => {
+          const active = (importing ? 'local' : provider) === source;
+          return <button type="button" key={source} disabled={detailLoading} class={active ? 'is-active' : ''} aria-pressed={active}
+            onClick={() => { if (!active) changeSource(source); }}>
+            {{ modrinth: 'Modrinth', curseforge: 'CurseForge', local: 'Smart import' }[source]}
+          </button>;
+        })}
       </div>
+      {importing ? <ClientPackPicker pack={pack} onChange={onPack} supported={supported} csrfToken={csrfToken} onSessionExpired={onSessionExpired}
+        onSelect={release => { changeSource(release.provider); onSelectionChange(release); }} /> : <>
       {selection !== null && <div class="modpack-selection"><Icon name="check" size={16} /><span><strong>{selection.projectTitle}</strong>{selection.versionNumber} · {selection.minecraftVersions.join(', ')}</span><button type="button" onClick={() => onSelectionChange(null)}>Clear</button></div>}
       <label class="modpack-search"><span>Search packs</span><div><Icon name="search" size={16} /><input value={query} onInput={(event) => { setQuery(event.currentTarget.value); setOffset(0); }} maxlength={120} placeholder="All the Mods, Cobblemon, adventure…" /></div></label>
       {error !== null && isCurseforgeKeyRequired(error) && (
@@ -227,6 +252,7 @@ export function ModpackPicker({ csrfToken, selection, onSelectionChange, onSessi
         ))}
       </div>
       {page !== null && page.totalHits > PAGE_SIZE && <nav class="modpack-pagination" aria-label="Modpack search pages"><button type="button" disabled={offset === 0 || loading} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>Previous</button><span>{offset + 1}–{Math.min(offset + PAGE_SIZE, page.totalHits)} of {page.totalHits}</span><button type="button" disabled={offset + PAGE_SIZE >= page.totalHits || loading} onClick={() => setOffset(offset + PAGE_SIZE)}>Next</button></nav>}
+      </>}
     </section>
   );
 }

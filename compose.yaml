@@ -62,7 +62,7 @@ services:
         published: ${HELIX_LAN_PORT:-3100}
         host_ip: ${HELIX_LAN_BIND_ADDRESS:?set HELIX_LAN_BIND_ADDRESS in .env}
         protocol: tcp
-        app_protocol: http
+        app_protocol: https
     networks:
       - helix-private
     healthcheck:
@@ -92,6 +92,8 @@ services:
       args:
         HELIX_SOURCE_REVISION: ${HELIX_SOURCE_REVISION:-unknown}
     network_mode: service:dashboard
+    volumes:
+      - gateway-tls:/var/lib/helix-tls
     depends_on:
       dashboard:
         condition: service_healthy
@@ -112,8 +114,14 @@ services:
       test:
         - CMD-SHELL
         - >-
-          wget -q -O /dev/null --header="Host: $${HELIX_GATEWAY_HOST}"
-          http://127.0.0.1:3000/gateway-healthz
+          if [ -x /docker-entrypoint.d/15-helix-tls.envsh ]; then
+            curl -fsS --noproxy '*' --max-time 4 --cacert /var/lib/helix-tls/identity/cert.pem
+            --resolve "$${HELIX_GATEWAY_HOST}:3000:127.0.0.1"
+            "https://$${HELIX_GATEWAY_HOST}:3000/gateway-healthz";
+          else
+            wget -q -O /dev/null --header="Host: $${HELIX_GATEWAY_HOST}"
+            http://127.0.0.1:3000/gateway-healthz;
+          fi
       interval: 15s
       timeout: 5s
       retries: 6
@@ -127,3 +135,8 @@ networks:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"
+
+# Host rollback reuses this file with the previous gateway image. Only
+# that image uses the old loopback health probe above.
+volumes:
+  gateway-tls:

@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Helix server integration API",
-    "version": "1.16.2",
+    "version": "1.17.0",
     "description": "Private-LAN server management API. Session cookie AND CSRF proof are required together; mutations and file commands require exact Origin. Account capabilities are not per-server credentials. All server routes are listed; broker response objects are not yet all fully typed. Consult per-server capabilities before acting. Do not automatically replay mutations or treat a job ID as completion."
   },
   "servers": [
@@ -272,7 +272,7 @@
       },
       "post": {
         "operationId": "createServerToken",
-        "summary": "Issue a scoped server token with a 1–365 day or no expiration (null); owner session only. The permission all grants every server permission, including later ones, but never host controls",
+        "summary": "Issue a scoped token. Provisioning and load tests require separate explicit create and benchmark permissions, even with all.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Origin"
@@ -299,7 +299,7 @@
                   },
                   "servers": {
                     "type": "array",
-                    "minItems": 1,
+                    "minItems": 0,
                     "maxItems": 64,
                     "items": {
                       "type": "string"
@@ -311,6 +311,8 @@
                     "items": {
                       "type": "string",
                       "enum": [
+                        "create",
+                        "benchmark",
                         "view",
                         "logs",
                         "files.read",
@@ -341,6 +343,29 @@
                         "type": "null"
                       }
                     ]
+                  }
+                },
+                "if": {
+                  "properties": {
+                    "permissions": {
+                      "contains": {
+                        "const": "create"
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "servers": {
+                      "maxItems": 63
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "servers": {
+                      "minItems": 1
+                    }
                   }
                 }
               }
@@ -517,7 +542,7 @@
       "post": {
         "operationId": "executeScopedServerRequest",
         "summary": "Run a permitted operation on a token-scoped server",
-        "description": "Bearer token only. Cookie and Origin headers are rejected. See SERVER-TOKENS.md for operation fields and permissions. No host/global operations are allowed; job_status is restricted to this token's accepted jobs. Transfers (server_transfer_preflight, transfer_server_content) involve two servers: the token must list both, with files.read and view (preflight) or files.write (transfer); Full access covers all.",
+        "description": "Use a bearer token without Cookie or Origin. The create permission grants catalog lookup, scoped uploads and native server creation. Public creation also needs network or all. Only the issuing token can poll its jobs. Poll a completed creation to put the new instance in scope. Transfers require both servers in scope. See SERVER-TOKENS.md for exact fields and permissions. Temporary Minecraft creation requires create and benchmark. Use server_tick_metrics with view for a fresh sample and server_player_load with benchmark to queue a simulated-player job.",
         "security": [
           {
             "ServerToken": []
@@ -574,7 +599,23 @@
                       "set_custom_jvm_flags",
                       "add_server_port",
                       "remove_server_port",
-                      "player_analytics"
+                      "player_analytics",
+                      "create_minecraft",
+                      "create_minecraft_modpack",
+                      "create_vrising",
+                      "create_valheim",
+                      "create_terraria",
+                      "create_palworld",
+                      "create_game",
+                      "list_minecraft_versions",
+                      "minecraft_modpack_search",
+                      "minecraft_modpack_project",
+                      "begin_file_upload",
+                      "write_file_upload_chunk",
+                      "finish_file_upload",
+                      "abort_file_upload",
+                      "server_tick_metrics",
+                      "server_player_load"
                     ]
                   },
                   "instance_id": {
@@ -582,8 +623,191 @@
                   },
                   "job_id": {
                     "type": "string"
+                  },
+                  "game": {
+                    "$ref": "#/components/schemas/GameKind"
+                  },
+                  "spec": {
+                    "type": "object",
+                    "description": "For provisioning use the matching dashboard creation spec. Token uploads must use the opaque source_path returned by finish_file_upload."
+                  },
+                  "players": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 16
+                  },
+                  "duration_seconds": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 300
                   }
-                }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "create_minecraft"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "spec"
+                      ],
+                      "properties": {
+                        "spec": {
+                          "$ref": "#/components/schemas/MinecraftCreateSpec"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "create_minecraft_modpack"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "spec"
+                      ],
+                      "properties": {
+                        "spec": {
+                          "$ref": "#/components/schemas/MinecraftModpackCreateSpec"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "create_vrising"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "spec"
+                      ],
+                      "properties": {
+                        "spec": {
+                          "$ref": "#/components/schemas/VRisingCreateSpec"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "create_valheim"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "spec"
+                      ],
+                      "properties": {
+                        "spec": {
+                          "$ref": "#/components/schemas/ValheimCreateSpec"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "create_terraria"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "spec"
+                      ],
+                      "properties": {
+                        "spec": {
+                          "$ref": "#/components/schemas/TerrariaCreateSpec"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "create_palworld"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "spec"
+                      ],
+                      "properties": {
+                        "spec": {
+                          "$ref": "#/components/schemas/PalworldCreateSpec"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "create_game"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "spec",
+                        "game"
+                      ],
+                      "properties": {
+                        "spec": {
+                          "$ref": "#/components/schemas/GameCreateSpec"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "server_tick_metrics"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "instance_id"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "operation": {
+                          "const": "server_player_load"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "instance_id",
+                        "players",
+                        "duration_seconds"
+                      ]
+                    }
+                  }
+                ]
               },
               "examples": {
                 "stop": {
@@ -602,6 +826,39 @@
                       "path": "",
                       "limit": 50
                     }
+                  }
+                },
+                "localTest": {
+                  "value": {
+                    "operation": "create_minecraft",
+                    "spec": {
+                      "name": "Local test",
+                      "software": "vanilla",
+                      "version": "1.21.1",
+                      "level_seed": "8446",
+                      "network_exposure": "loopback",
+                      "online_mode": false,
+                      "memory_mb": 2048,
+                      "max_players": 4,
+                      "start_on_boot": false,
+                      "eula_accepted": false,
+                      "benchmark_minutes": 30
+                    }
+                  },
+                  "description": "Set eula_accepted true only after accepting the Minecraft EULA."
+                },
+                "server_tick_metrics": {
+                  "value": {
+                    "operation": "server_tick_metrics",
+                    "instance_id": "helix:EXACT-UUID"
+                  }
+                },
+                "server_player_load": {
+                  "value": {
+                    "operation": "server_player_load",
+                    "instance_id": "helix:EXACT-UUID",
+                    "players": 4,
+                    "duration_seconds": 60
                   }
                 }
               }
@@ -1955,6 +2212,133 @@
         }
       }
     },
+    "/servers/minecraft/modpacks/review": {
+      "parameters": [],
+      "post": {
+        "operationId": "postServersMinecraftModpacksReview",
+        "tags": [
+          "Servers"
+        ],
+        "summary": "Inspect uploaded mods and configuration for a new or stopped server",
+        "x-helix-capability": "games.manage",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source_path": {
+                    "type": "string"
+                  },
+                  "instance_id": {
+                    "type": "string"
+                  },
+                  "minecraft_version": {
+                    "type": "string"
+                  },
+                  "loader": {
+                    "enum": [
+                      "fabric",
+                      "quilt",
+                      "forge",
+                      "neoforge"
+                    ]
+                  },
+                  "loader_version": {
+                    "type": "string"
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "source_path",
+                      "instance_id"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "source_path",
+                      "loader",
+                      "minecraft_version",
+                      "loader_version"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "description": "Returns a background job ID. Read its result with GET /jobs/{job_id}. Review does not consume the upload. Supply instance_id for an existing server or the exact Minecraft and loader versions for creation. The result lists install, replace, disabled, quarantined, ignored and warnings, with can_apply and review_id."
+      }
+    },
+    "/servers/minecraft/modpacks/apply": {
+      "parameters": [],
+      "post": {
+        "operationId": "postServersMinecraftModpacksApply",
+        "tags": [
+          "Servers"
+        ],
+        "summary": "Test, back up and install a reviewed import on a stopped server",
+        "x-helix-capability": "games.manage",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source_path": {
+                    "type": "string"
+                  },
+                  "instance_id": {
+                    "type": "string"
+                  },
+                  "review_id": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "source_path",
+                  "instance_id",
+                  "review_id"
+                ]
+              }
+            }
+          }
+        },
+        "description": "Returns a background job ID. Read its result with GET /jobs/{job_id}. Supply the same instance and single-use upload plus the approved review_id. The server must remain stopped. The result includes backup_id, installed and disabled."
+      }
+    },
     "/servers/removed": {
       "parameters": [],
       "get": {
@@ -3020,7 +3404,10 @@
                   },
                   "compression": {
                     "type": "string",
-                    "enum": ["gzip", "zstd"],
+                    "enum": [
+                      "gzip",
+                      "zstd"
+                    ],
                     "description": "Format for future archives. Omit to preserve the current choice. Zstandard requires host support."
                   },
                   "trash_days": {
@@ -4082,7 +4469,7 @@
           }
         },
         "x-helix-capability": "storage.files.manage for a folder; games.manage for a custom JAR",
-        "description": "Body or query: target: {\"kind\":\"directory\",\"parent\":\"...\"} or {\"kind\":\"custom_jar\"}, name, expected_size",
+        "description": "Send target, name and expected_size. The target kind may be directory (with parent), custom_jar or client_pack (ZIP up to 2 GiB).",
         "parameters": [
           {
             "$ref": "#/components/parameters/Origin"
@@ -4106,7 +4493,7 @@
           }
         },
         "x-helix-capability": "Matches the upload's purpose",
-        "description": "Body or query: upload_id, purpose (storage or custom_jar), offset, data_base64 (up to 2 MiB decoded)",
+        "description": "Send upload_id, purpose (storage, custom_jar or client_pack), offset and data_base64 up to 2 MiB decoded.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Origin"
@@ -5601,7 +5988,11 @@
             "$ref": "#/components/responses/Problem"
           }
         },
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "x-helix-capability": "system.view; session cookie, no CSRF"
       }
     },
@@ -5757,6 +6148,94 @@
           },
           "default": {
             "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/servers/{instance_id}/tick-metrics": {
+      "parameters": [
+        {
+          "name": "instance_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getServerTickMetrics",
+        "tags": [
+          "Servers"
+        ],
+        "x-helix-capability": "games.view",
+        "summary": "Probe fresh TPS and MSPT with source windows. Unavailable readings are null.",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/servers/{instance_id}/player-load": {
+      "parameters": [
+        {
+          "name": "instance_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "postServerPlayerLoad",
+        "tags": [
+          "Servers"
+        ],
+        "summary": "Start a bounded simulated player job on a temporary Minecraft benchmark server",
+        "x-helix-capability": "games.manage",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "players",
+                  "duration_seconds"
+                ],
+                "properties": {
+                  "players": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 16
+                  },
+                  "duration_seconds": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 300
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -6608,9 +7087,10 @@
         "type": "string",
         "enum": [
           "private",
-          "public"
+          "public",
+          "loopback"
         ],
-        "description": "Public requests host firewall preparation only, never router forwarding."
+        "description": "Private for LAN, public for host firewall configuration, loopback for ports bound to the Docker host only. Loopback applies to newly provisioned servers."
       },
       "ModpackProvider": {
         "type": "string",
@@ -6890,8 +7370,84 @@
                 "type": "null"
               }
             ]
+          },
+          "level_seed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional Java world seed. Use a signed 64-bit integer as a string or printable ASCII text without surrounding spaces or backslashes."
+          },
+          "online_mode": {
+            "type": "boolean",
+            "default": true,
+            "description": "False only for loopback Java tests."
+          },
+          "benchmark_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 5,
+            "maximum": 180,
+            "description": "Expiry for an isolated Java test server. Use loopback, offline clients and no automatic start on boot. Expired instances move to Removed servers."
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "online_mode"
+              ],
+              "properties": {
+                "online_mode": {
+                  "const": false
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network_exposure"
+              ],
+              "properties": {
+                "network_exposure": {
+                  "const": "loopback"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "benchmark_minutes"
+              ],
+              "properties": {
+                "benchmark_minutes": {
+                  "type": "integer"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network_exposure",
+                "online_mode"
+              ],
+              "properties": {
+                "network_exposure": {
+                  "const": "loopback"
+                },
+                "online_mode": {
+                  "const": false
+                },
+                "start_on_boot": {
+                  "const": false
+                }
+              }
+            }
+          }
+        ]
       },
       "CustomMinecraftJarSpec": {
         "type": "object",
@@ -7001,7 +7557,11 @@
             ]
           },
           "network_exposure": {
-            "$ref": "#/components/schemas/ServerNetworkExposure"
+            "type": "string",
+            "enum": [
+              "private",
+              "public"
+            ]
           },
           "start_on_boot": {
             "type": "boolean"
@@ -7406,9 +7966,7 @@
           "memory_mb",
           "max_players",
           "start_on_boot",
-          "eula_accepted",
-          "project_id",
-          "version_id"
+          "eula_accepted"
         ],
         "properties": {
           "name": {
@@ -7458,8 +8016,132 @@
           },
           "provider": {
             "$ref": "#/components/schemas/ModpackProvider"
+          },
+          "level_seed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional Java world seed. Use a signed 64-bit integer as a string or printable ASCII text without surrounding spaces or backslashes."
+          },
+          "online_mode": {
+            "type": "boolean",
+            "default": true,
+            "description": "False only for loopback Java tests."
+          },
+          "client_import": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClientPackImport"
+              }
+            ]
+          },
+          "benchmark_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 5,
+            "maximum": 180,
+            "description": "Expiry for an isolated Java test server. Use loopback, offline clients and no automatic start on boot. Expired instances move to Removed servers."
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "online_mode"
+              ],
+              "properties": {
+                "online_mode": {
+                  "const": false
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network_exposure"
+              ],
+              "properties": {
+                "network_exposure": {
+                  "const": "loopback"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "benchmark_minutes"
+              ],
+              "properties": {
+                "benchmark_minutes": {
+                  "type": "integer"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "network_exposure",
+                "online_mode"
+              ],
+              "properties": {
+                "network_exposure": {
+                  "const": "loopback"
+                },
+                "online_mode": {
+                  "const": false
+                },
+                "start_on_boot": {
+                  "const": false
+                }
+              }
+            }
+          }
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "project_id",
+              "version_id"
+            ],
+            "properties": {
+              "project_id": {
+                "minLength": 1
+              },
+              "version_id": {
+                "minLength": 1
+              },
+              "client_import": {
+                "type": "null"
+              }
+            }
+          },
+          {
+            "required": [
+              "client_import"
+            ],
+            "properties": {
+              "project_id": {
+                "const": ""
+              },
+              "version_id": {
+                "const": ""
+              },
+              "provider": {
+                "const": "modrinth"
+              },
+              "client_import": {
+                "type": "object"
+              }
+            }
+          }
+        ]
       },
       "TransferPart": {
         "type": "string",
@@ -7917,6 +8599,41 @@
             }
           }
         ]
+      },
+      "ClientPackImport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_path",
+          "minecraft_version",
+          "loader",
+          "loader_version"
+        ],
+        "properties": {
+          "source_path": {
+            "type": "string",
+            "description": "Single-use path returned by the client_pack upload."
+          },
+          "minecraft_version": {
+            "type": "string"
+          },
+          "loader": {
+            "enum": [
+              "fabric",
+              "quilt",
+              "forge",
+              "neoforge"
+            ]
+          },
+          "loader_version": {
+            "type": "string"
+          },
+          "review_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Required for dashboard creation. Use the review ID returned for this upload and these exact versions."
+          }
+        }
       }
     }
   }

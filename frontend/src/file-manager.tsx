@@ -56,6 +56,8 @@ export interface FileManagerProps {
   csrfToken: string;
   onSessionExpired: () => void;
   initialPath: string;
+  /** Return true to take over an upload before any file is written. */
+  interceptUpload?: (path: string, files: File[], ordinaryUpload: (() => void) | null, refresh: () => void, data?: DataTransfer) => boolean;
   /** Keep browsing inside this folder (a server's data folder); the label replaces its host path in the breadcrumb. */
   root?: { path: string; label: string };
   analysis?: { path: string; mode: StorageAnalysisMode } | null;
@@ -79,7 +81,7 @@ export function fileCrumbs(path: string, root?: { path: string; label: string })
   return [['/', '/'], ...parts.map((part, index): [string, string] => [part, `/${parts.slice(0, index + 1).join('/')}`])];
 }
 
-export function FileManager({ csrfToken, onSessionExpired, initialPath, root, analysis = null, onAnalysisClose }: FileManagerProps) {
+export function FileManager({ csrfToken, onSessionExpired, initialPath, root, interceptUpload, analysis = null, onAnalysisClose }: FileManagerProps) {
   const [path, setPath] = useState(initialPath);
   const [listing, setListing] = useState<DirectoryListing | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -234,6 +236,20 @@ export function FileManager({ csrfToken, onSessionExpired, initialPath, root, an
     }
   };
 
+  const canUpload = Boolean(listing?.writable || interceptUpload) && !busy && !loading;
+  const incoming = (files: File[], data?: DataTransfer): void => {
+    if (!canUpload) return;
+    const upload = listing?.writable ? () => void uploadFiles(files) : null;
+    const refresh = () => void load(path, cursorHistory[pageIndex] ?? null, pageIndex);
+    if (interceptUpload?.(path, files, upload, refresh, data)) return;
+    if (!upload) {
+      setError('This folder only accepts Smart Import. Select a modpack, JAR or supported configuration.');
+      return;
+    }
+    if (data) droppedTransferFiles(data); // Reject folders in ordinary uploads.
+    if (files.length > 0) upload();
+  };
+
   const nextPage = (): void => {
     if (listing?.nextCursor === null || listing?.nextCursor === undefined || !listing.hasMore) return;
     const nextCursor = listing.nextCursor;
@@ -260,8 +276,7 @@ export function FileManager({ csrfToken, onSessionExpired, initialPath, root, an
   };
   const analysisTarget = analysis ?? (analysisOpen ? { path, mode: 'quick' as const } : null);
   const canDrop =
-    listing?.writable === true &&
-    !busy &&
+    canUpload &&
     createKind === null &&
     renameTarget === null &&
     trashTarget === null &&
@@ -289,18 +304,18 @@ export function FileManager({ csrfToken, onSessionExpired, initialPath, root, an
         setDragging(false);
         if (!canDrop) return;
         try {
-          const files = droppedTransferFiles(event.dataTransfer);
-          if (files.length > 0) void uploadFiles(files);
+          if (event.dataTransfer) incoming(Array.from(event.dataTransfer.files), event.dataTransfer);
         } catch (dropError) {
           setError(describeError(dropError));
         }
       }}
     >
-      {dragging && listing?.writable === true && (
+      {dragging && canDrop && (
         <div class="file-drop-overlay">
           <Icon name="plus" size={22} />
           <strong>Drop files to upload</strong>
-          <span>Up to {formatBytes(MAX_STORAGE_UPLOAD_BYTES)} each. Folders are rejected.</span>
+          {interceptUpload ? <span>Review modpacks, JARs and configs before installation. {listing?.writable ? 'Other files upload here.' : 'Ordinary uploads are unavailable.'}</span>
+            : <span>Up to {formatBytes(MAX_STORAGE_UPLOAD_BYTES)} each. Folders are rejected.</span>}
         </div>
       )}
       <div class="file-toolbar">
@@ -315,8 +330,8 @@ export function FileManager({ csrfToken, onSessionExpired, initialPath, root, an
           <button class="button button--quiet" type="button" disabled={listing === null || loading} onClick={() => setAnalysisOpen(true)} title="Find the largest files and calculate folder totals"><Icon name="performance" size={16} />Analyze folder</button>
           <button class="button" type="button" disabled={!listing?.writable || busy} onClick={() => { setCreateName(''); setCreateKind('directory'); }}><Icon name="folder" size={16} />New folder</button>
           <button class="button" type="button" disabled={!listing?.writable || busy} onClick={() => { setCreateName(''); setCreateKind('file'); }}><Icon name="file" size={16} />New file</button>
-          <button class="button" type="button" disabled={!listing?.writable || busy} onClick={() => fileInput.current?.click()}><Icon name="plus" size={16} />Upload</button>
-          <input ref={fileInput} class="sr-only" type="file" multiple disabled={!listing?.writable || busy} onChange={(event) => { const files = [...(event.currentTarget.files ?? [])]; if (files.length > 0) void uploadFiles(files); }} />
+          <button class="button" type="button" disabled={!canUpload} onClick={() => fileInput.current?.click()}><Icon name="plus" size={16} />Upload</button>
+          <input ref={fileInput} class="sr-only" type="file" multiple disabled={!canUpload} onChange={(event) => { const files = [...(event.currentTarget.files ?? [])]; event.currentTarget.value = ''; if (files.length > 0) incoming(files); }} />
         </div>
       </div>
       <InlineError message={error} />

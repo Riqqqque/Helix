@@ -4018,6 +4018,18 @@ textarea:focus {
   margin-left: auto;
   text-align: right;
 }
+.minecraft-benchmark, .benchmark-summary { display: grid; gap: 10px; min-width: 0; }
+.minecraft-benchmark { padding: 16px; margin-bottom: 12px; font-size: 12px; }
+.minecraft-benchmark .section-title, .benchmark-controls, .benchmark-sample { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 0; }
+.minecraft-benchmark .section-title { justify-content: space-between; }
+.benchmark-controls { align-items: end; }
+.benchmark-controls .field { flex: 1 1 130px; min-width: 0; }
+.benchmark-sample { border-top: 1px solid var(--line); padding-top: 8px; font-variant-numeric: tabular-nums; }
+.minecraft-benchmark small { font-size: 11px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.minecraft-benchmark small[role=alert] { color: var(--danger); }
+.benchmark-summary summary { color: var(--accent); cursor: pointer; }
+.benchmark-summary details > div { max-height: 180px; overflow: auto; display: grid; gap: 10px; margin-top: 10px; }
+
 .server-overview-grid {
   display: grid;
   grid-template-columns: 1.35fr 0.65fr;
@@ -7798,6 +7810,10 @@ textarea:focus {
 
 .dialog:has(.server-ready) { width: min(660px, calc(100vw - 32px)); }
 .server-ready { display: grid; gap: 24px; min-width: 0; padding: 4px 0 12px; }
+.modpack-report { display: grid; gap: 6px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.modpack-report strong { color: var(--text); }
+.modpack-report summary { cursor: pointer; color: var(--accent); }
+.modpack-report ul { max-height: 160px; overflow: auto; padding-inline-start: 20px; }
 .server-ready__heading { display: flex; align-items: center; gap: 14px; }
 .server-ready__check { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: 50%; color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
 .server-ready__heading h3 { margin: 0 0 5px; font-size: 24px; overflow-wrap: anywhere; }

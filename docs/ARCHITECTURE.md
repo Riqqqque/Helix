@@ -325,7 +325,7 @@ These are required properties. Fault-injection and Linux system tests are still 
 
 - No supported Ubuntu versions or packaging matrix have been validated yet.
 - Linux systemd, cgroup v2, file-permission, upgrade, rollback, and power-loss behavior require Linux test hosts.
-- TLS deployment modes, trusted proxy policy, and first-run remote access need implementation and security validation.
+- The Compose gateway handles private HTTPS. Other TLS termination modes, trusted proxy policy and first-run remote access still need security validation.
 - Portable master-key checking and encrypted record storage exist, but Ubuntu systemd credential integration, rotation, and recovery-key handling remain unimplemented and unvalidated.
 - The privileged protocol, worker protocol, Sequence schema, Strand ABI, and remote-node protocol are not stable.
 - SQLite and frontend choices have architectural approval but still require measured implementation evidence.

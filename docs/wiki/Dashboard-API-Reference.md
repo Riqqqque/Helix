@@ -17,7 +17,7 @@ first. Token automation uses a different endpoint, described in
 ## Reading this page
 
 - Paths are relative to your dashboard address, for example
-  `http://192.0.2.10:3100`. All API paths start with `/api/v1`.
+  `https://192.0.2.10:3100`. All API paths start with `/api/v1`.
 - **Capability** is what the signed-in account must hold. The owner holds all
   of them. "Session" means any signed-in session.
 - Unless a row says otherwise, every route needs the `helix_session` cookie and
@@ -74,6 +74,8 @@ A few routes use other checks:
 | `POST /api/v1/storage/analysis` | 8 KiB |
 | `POST /api/v1/system/packages/apply` | 384 KiB |
 | `POST /api/v1/servers/minecraft/modpacks` | 16 KiB |
+| `POST /api/v1/servers/minecraft/modpacks/review` | 16 KiB |
+| `POST /api/v1/servers/minecraft/modpacks/apply` | 16 KiB |
 | `/api/v1/servers/{instance_id}/appearance` | 768 KiB |
 | Setup, auth, account, terminal | 16 KiB |
 | `/api/v1/settings/preferences` | 80 KiB |
@@ -155,9 +157,9 @@ own files, use the [server files route](#servers-files-and-deploy).
 | `POST` | `/api/v1/files/write` | `storage.files.manage` | `path`, `content` (up to 4 MiB), optional `expected_modified_unix_ms` | Writes a text file; refused if it changed since that time |
 | `POST` | `/api/v1/files/rename` | `storage.files.manage` | `path`, `new_name` | Renames one entry inside its storage root |
 | `POST` | `/api/v1/files/trash` | `storage.files.manage` | `path` | Moves to the configured recoverable trash |
-| `POST` | `/api/v1/files/upload/begin` | `storage.files.manage` for a folder; `games.manage` for a custom JAR | `target`: `{"kind":"directory","parent":"..."}` or `{"kind":"custom_jar"}`, `name`, `expected_size` | Starts a chunked upload. Folder uploads are 1 byte to 256 MiB; custom server JARs are 16 KiB to 768 MiB |
-| `POST` | `/api/v1/files/upload/chunk` | Matches the upload's purpose | `upload_id`, `purpose` (`storage` or `custom_jar`), `offset`, `data_base64` (up to 2 MiB decoded) | Appends the next chunk in order |
-| `POST` | `/api/v1/files/upload/finish` | Matches the upload's purpose | `upload_id`, `purpose` | Checks the size and publishes the file. Never overwrites |
+| `POST` | `/api/v1/files/upload/begin` | `storage.files.manage` for a folder; `games.manage` for a custom JAR or client pack | `target`: `{"kind":"directory","parent":"..."}`, `{"kind":"custom_jar"}` or `{"kind":"client_pack"}`, `name`, `expected_size` | Starts a chunked upload. Folder uploads are 1 byte to 256 MiB; custom server JARs are 16 KiB to 768 MiB. Client packs are ZIPs up to 2 GiB |
+| `POST` | `/api/v1/files/upload/chunk` | Matches the upload's purpose | `upload_id`, `purpose` (`storage`, `custom_jar` or `client_pack`), `offset`, `data_base64` (up to 2 MiB decoded) | Appends the next chunk in order |
+| `POST` | `/api/v1/files/upload/finish` | Matches the upload's purpose | `upload_id`, `purpose` | Checks the size and finalizes the upload. Client packs return an owner-bound `path` for review |
 | `POST` | `/api/v1/files/upload/abort` | Matches the upload's purpose | `upload_id`, `purpose` | Discards the unfinished upload |
 | `POST` | `/api/v1/storage/analysis` | `storage.analyze` | `path`, `mode` (`quick` or `thorough`) | Starts a size analysis in the background |
 | `GET` | `/api/v1/storage/analysis/{job_id}` | `storage.analyze` | | Progress and result |
@@ -272,7 +274,7 @@ See [Building Strands](https://github.com/Riqqqque/Helix/wiki/Building-Strands).
 | Method | Path | Capability | Body or query | Does |
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/auth/server-tokens` | `system.settings.write` | | Your tokens (`id`, `name`, `servers`, `permissions`, `created_at`, `expires_at`, `revoked_at`, `last_used_at`, `authorized`, `viewable`) and the list of `permissions` |
-| `POST` | `/api/v1/auth/server-tokens` | `system.settings.write` + `games.manage` + `games.view`; `games.backups.manage` for backup permissions; `network.firewall.write` for `network`; both for `all` | `name` (1–80 characters), `servers` (1–64 exact IDs), `permissions`, `expires_in_days` (1–365, or null for never) | Issues a token. Returns `id`, `token`, `expires_at`, `viewable`. Invalid input is refused with `403 authorization_denied` |
+| `POST` | `/api/v1/auth/server-tokens` | `system.settings.write` + `games.manage` + `games.view`; `games.backups.manage` for backup permissions; `network.firewall.write` for `network`; both for `all` | `name` (1–80 characters), `servers` (1–64 exact IDs, or 0–63 with `create`), `permissions`, `expires_in_days` (1–365, or null for never) | Issues a token. Returns `id`, `token`, `expires_at`, `viewable`. Invalid token fields return `400 invalid_token_request` |
 | `DELETE` | `/api/v1/auth/server-tokens/{id}` | `system.settings.write` | No body | Revokes a token |
 | `POST` | `/api/v1/auth/server-tokens/{id}/rotate` | Same as create for that token's permissions | No body | Issues a new value, keeping servers, permissions and expiry. Returns `token`, `viewable` |
 | `POST` | `/api/v1/auth/server-tokens/{id}/reveal` | `system.settings.write` + current password | `current_password` | Returns the stored `token`. `404` if there is no viewable copy |
@@ -284,8 +286,8 @@ a session cookie or an `Origin` header is refused:
 
 | Method | Path | Capability | Body or query | Does |
 | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/automation/server` | Bearer token with the operation's permission | `operation`, `instance_id`, and the operation's fields | Runs one server operation. Two at a time |
-| `GET` | `/api/v1/automation/jobs` | Bearer token | | The last 256 jobs started with this token |
+| `POST` | `/api/v1/automation/server` | Bearer token with the operation's permission | `operation`, `instance_id` for existing server actions and the operation's fields | Runs one server operation. Two at a time |
+| `GET` | `/api/v1/automation/jobs` | Bearer token | | Up to 256 job links for this token, retaining pending server creations |
 | `GET` | `/api/v1/automation/jobs/{job_id}/wait` | Bearer token that started the job | Query `timeout_seconds` (0–12, default 12) | Returns when the job finishes, or after the timeout, with `finished` |
 
 See [Automation API](https://github.com/Riqqqque/Helix/wiki/Automation-API)
@@ -312,8 +314,10 @@ the next free one from that game's pool.
 
 | Method | Path | Capability | Body or query | Does |
 | --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/servers/{instance_id}/tick-metrics` | `games.view` | None | Fresh Minecraft TPS and MSPT with sources, sample time and available averaging windows |
+| `POST` | `/api/v1/servers/{instance_id}/player-load` | `games.manage` | `players` (1–16), `duration_seconds` (10–300) | Starts a simulated load job for a temporary loopback test server |
 | `GET` | `/api/v1/servers/minecraft/versions` | `games.view` | Query `software` | Up to 128 published Minecraft versions for one software choice |
-| `POST` | `/api/v1/servers/minecraft` | `games.manage` | `name`, `software`, `version`, `memory_mb` (1024–65536), optional `cpu_millis`, `max_players` (1–10000), optional `game_port`, optional `network_exposure` (`private` or `public`), `start_on_boot`, `eula_accepted` (true), optional `custom_jar` (`source_path`, `java_version`), optional `pumpkin_bedrock_port` | Creates a native Minecraft server |
+| `POST` | `/api/v1/servers/minecraft` | `games.manage` | `name`, `software`, `version`, `memory_mb` (1024–65536), optional `cpu_millis`, `max_players` (1–10000), optional `game_port`, optional `network_exposure` (`private`, `public`, `loopback`), optional `level_seed`, `online_mode` and `benchmark_minutes`, `start_on_boot`, `eula_accepted` (true), optional `custom_jar` (`source_path`, `java_version`), optional `pumpkin_bedrock_port` | Creates a native Minecraft server |
 | `POST` | `/api/v1/servers/vrising` | `games.manage` | `name`, `memory_mb` (2048–24576), optional `cpu_millis`, `max_players` (1–128), optional `game_port`, `query_port`, `network_exposure`, `list_on_browser` (default true), `start_on_boot` | Creates a V Rising server |
 | `POST` | `/api/v1/servers/valheim` | `games.manage` | `name`, `memory_mb` (1024–16384), optional `cpu_millis`, `max_players` (10), optional `game_port`, `network_exposure`, `start_on_boot`, optional `settings` | Creates a Valheim server |
 | `POST` | `/api/v1/servers/terraria` | `games.manage` | `name`, `software` (`vanilla` or `tmodloader`), `memory_mb` (512–8192), optional `cpu_millis`, `max_players` (1–255), optional `game_port`, `network_exposure`, `start_on_boot` | Creates a Terraria server |
@@ -321,7 +325,9 @@ the next free one from that game's pool.
 | `POST` | `/api/v1/servers/native/{game}` | `games.manage` | `name`, `memory_mb`, optional `cpu_millis`, `max_players`, optional `game_port`, `query_port`, `network_exposure`, `list_on_browser`, `start_on_boot`, and the game's own optional fields: `server_password`, `admin_password`, `cluster_token`, `caves`, `world_seed`, `world_size`, `world_name` | Creates a server for `satisfactory`, `project_zomboid`, `seven_days_to_die`, `rust`, `sons_of_the_forest`, `factorio`, `dont_starve_together`, `vintage_story` or `hytale`. Fields a game does not use are refused |
 | `GET` | `/api/v1/servers/minecraft/modpacks/search` | `games.view` | Query `query`, `offset`, `limit` (default 20, 1–50), `provider` (`modrinth` or `curseforge`) | Modpack search |
 | `GET` | `/api/v1/servers/minecraft/modpacks/projects/{project_id}` | `games.view` | Query `provider` | Modpack versions and compatibility |
-| `POST` | `/api/v1/servers/minecraft/modpacks` | `games.manage` | `name`, `memory_mb`, optional `cpu_millis`, `max_players`, optional `game_port`, `network_exposure`, `start_on_boot`, `eula_accepted`, `project_id`, `version_id`, optional `provider` | Creates a server from a modpack's server files |
+| `POST` | `/api/v1/servers/minecraft/modpacks` | `games.manage` | `name`, `memory_mb`, optional `cpu_millis`, `max_players`, optional `game_port`, `network_exposure`, `start_on_boot`, `eula_accepted`, either `project_id` and `version_id` with optional `provider` or a reviewed `client_import`, optional `level_seed`, `online_mode` and `benchmark_minutes` | Creates a tracked modpack or a separate local server |
+| `POST` | `/api/v1/servers/minecraft/modpacks/review` | `games.manage` | `source_path` and either `instance_id` or exact `loader`, `loader_version` and `minecraft_version` | Returns a review job. Check `can_apply` and pass `review_id` with `client_import` on creation or to apply |
+| `POST` | `/api/v1/servers/minecraft/modpacks/apply` | `games.manage` | `instance_id`, `source_path`, `review_id` | Starts a trial, backup and installation job for a stopped Minecraft server |
 
 Memory and player bounds for the shared games: Satisfactory 6–32 GiB, 1–16
 players; Project Zomboid 4–32 GiB, 1–128; 7 Days to Die 6–48 GiB, 1–64; Rust
@@ -471,7 +477,7 @@ and [Server Migration](https://github.com/Riqqqque/Helix/wiki/Server-Migration).
 
 ## Route count
 
-This page lists 174 method and path pairs, with `/healthz` and 173 under `/api/v1`,
+This page lists 178 method and path pairs, with `/healthz` and 177 under `/api/v1`,
 including the three automation routes covered in the
 [Automation API](https://github.com/Riqqqque/Helix/wiki/Automation-API). The
 router in

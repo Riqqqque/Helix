@@ -17,7 +17,7 @@ Each token in the list shows whether it can still authenticate (active, expired,
 revoked, or invalidated by an owner account/password change), its servers and
 permissions, when it was created, and when it was last used.
 
-Use HTTPS or an SSH tunnel. Do not send tokens over an untrusted HTTP network,
+Use HTTPS with a [verified gateway certificate](CONTAINER-DEPLOYMENT.md#verify-the-gateway-certificate) or an SSH tunnel. Do not send tokens over an untrusted HTTP network,
 put them in URLs, commit them, or paste them into chat. The Python token client
 allows plain HTTP only on loopback, for an SSH tunnel or local use.
 
@@ -43,8 +43,10 @@ support is unchanged; imported managers retain their actual adapter limits.
 
 | Permission | Allowed operations |
 | --- | --- |
-| `all` (Full access) | Every permission below, including ones added later, on the token's servers |
-| `view` | `server_capabilities`, `server_detail`, `server_marketplace_search`, `server_marketplace_project` |
+| `all` (Full access) | Manage existing scoped servers. Creation and simulated load need explicit grants. |
+| `create` | Provision native servers, look up Minecraft versions and packs, upload server JARs or client ZIPs |
+| `benchmark` | Create temporary Minecraft servers with `create`, run `server_player_load` on a scoped benchmark |
+| `view` | `server_tick_metrics`, `server_capabilities`, `server_detail`, `server_marketplace_search`, `server_marketplace_project` |
 | `logs` | `server_logs`, `server_log_history`, `player_analytics` |
 | `files.read` | `server_files`: list, stat, read, download, pending_list |
 | `files.write` | `server_files`: create, write, mkdir, move, trash, all upload steps, pending_discard; `install_server_marketplace_content` |
@@ -57,12 +59,78 @@ support is unchanged; imported managers retain their actual adapter limits.
 | `network` | `set_server_network_exposure` (open or close the game port to the internet) |
 | `remove` | `trash_native_server` (moves the server to Removed servers; restorable) |
 
-Each operation takes the same typed fields as its server route, plus
+Existing-server operations take the same typed fields as its server route, plus
 `operation` and `instance_id`. File and backup downloads put their command in
 `request`. Server IDs must match the token exactly, including the manager prefix.
-No wildcards, host operations, host firewall rules, server creation, global
+No wildcards, host operations, host firewall rules, global
 inventory, or token administration are delegated. Creating a token with `network`
 or Full access requires the owner's firewall permission.
+
+## Create a server
+
+Enable **Create servers** explicitly. Even **Full access** alone cannot provision a server. The token can start with an empty server list. Add `view` to inspect the server after creation, or grant only the other actions your tool needs. Creating an instance allocates disk space, downloads software and starts a game. Give this permission only to trusted automation.
+
+Submit once to `POST /api/v1/automation/server`. Use the same `spec` fields as the dashboard. The following example keeps the port on the Docker host and allows local test clients without account verification. Only set `eula_accepted` to true after accepting the Minecraft EULA. The sample is intentionally blocked until then.
+
+```json
+{
+  "operation": "create_minecraft",
+  "spec": {
+    "name": "Local test",
+    "software": "vanilla",
+    "version": "1.21.1",
+    "memory_mb": 2048,
+    "max_players": 4,
+    "level_seed": "8446",
+    "online_mode": false,
+    "network_exposure": "loopback",
+    "start_on_boot": false,
+    "eula_accepted": false
+  }
+}
+```
+
+Java servers and modpacks accept a fixed seed as a string. Keep `online_mode` true for normal play. False requires `loopback`. Port access from a different machine requires a tunnel. Public provisioning also requires `network` or `all`.
+
+| Operation | Spec |
+| --- | --- |
+| `create_minecraft` | `MinecraftCreateSpec` |
+| `create_minecraft_modpack` | `MinecraftModpackCreateSpec` |
+| `create_vrising`, `create_valheim`, `create_palworld`, `create_terraria` | Matching dashboard spec |
+| `create_game` | `GameCreateSpec` plus a top-level `game` such as `project_zomboid`, `rust` or `factorio` |
+
+Use `list_minecraft_versions` with `software`, `minecraft_modpack_search` with `provider`, `query`, `offset` and `limit`, or `minecraft_modpack_project` with `provider` and `project_id`. Prefer a tracked pack with `provider`, `project_id` and `version_id`. CurseForge resolves the matching server archive.
+
+For a local import, the Python token client streams `upload_creation_file(path)` and returns an opaque reference. For a ZIP, send it as `spec.client_import.source_path` alongside exact `minecraft_version`, `loader` and `loader_version` in `client_import`. Omit the catalog IDs and provider. For a custom server JAR, use `spec.custom_jar.source_path` alongside `java_version`. Never pass a host path. Only the token that uploaded an artifact can select it.
+
+Direct upload operations use the same endpoint and token. Send `begin_file_upload` with `target.kind` of `client_pack` or `custom_jar`, `name` and `expected_size`. Send sequential `write_file_upload_chunk` calls with `upload_id`, `purpose`, byte `offset` and `data_base64`, respecting the returned `max_chunk_bytes`. Send `finish_file_upload` or `abort_file_upload` with `upload_id` and `purpose`. Finish returns the opaque reference as `path`. The Python client waits at most twice for 60 seconds if Helix explicitly rejects an upload step with `429 token_rate_limited` before dispatch. It never retries ambiguous writes or creates.
+
+Poll the returned job through `job_status` or the wait endpoint. Reading a successful result adds `result.instance_id` to that token's scope. Failed jobs add nothing. The token can hold up to 64 servers. Wait for completion before submitting the next create. If the connection drops, inspect `GET /api/v1/automation/jobs` before retrying. The `@create` marker reserves a slot until a successful result is attached or a failed result is read. Failed creations show `@failed`. Use a fresh token if you reach 64 server IDs, including earlier benchmarks.
+
+### Temporary Minecraft benchmarks
+
+For a repeatable local test, grant `create`, `benchmark` and `view` on a token with an empty server list. Neither `all` nor `create` alone permits simulated player load. The server must be a fresh loopback Java benchmark. Use a fixed seed, the same software build and the same game settings in every run.
+
+Set `benchmark_minutes` to 5–180, `network_exposure` to `loopback`, `online_mode` to false and `start_on_boot` to false in the creation spec. The minute sweep moves an expired benchmark to **Removed servers** when idle. Keep time for installation, warm-up and the load job. Never rely on a benchmark instance for permanent data.
+
+| Operation | Permission | Request and result |
+| --- | --- | --- |
+| `server_tick_metrics` | `view` | Send `instance_id` for a fresh sample. Record `sampled_at_unix_ms`, `source`, `tps` and `mspt`. Treat missing measurements as unavailable. |
+| `server_player_load` | `benchmark` | Send `instance_id`, `players` from 1 to 16 within the server slot limit and `duration_seconds` from 10 to 300. Wait for the returned job. |
+
+Leave at least 110 seconds beyond the requested duration for connection and cleanup. The client image builds on first use. Simulated players walk, jump and pause. A matching Java protocol, free player slots and compatible login rules are required. Packs that require client mods can reject them. The job verifies all players joined and stayed connected, then returns the load counts, baseline and samples from the active interval. Check each metric's source and window since server-reported values can use rolling averages.
+
+The Python client accepts a Minecraft creation `spec` including your own EULA decision. For a catalog modpack supply its matching spec and use `modpack=True`. This example measures a fixed interval of synthetic activity. Record comparable runs separately and check the load result before drawing conclusions about real players.
+
+```python
+job = client.create_benchmark(spec, minutes=30)
+server = client.wait_for_job(job["job_id"], timeout=1200)["result"]["instance_id"]
+baseline = client.tick_metrics(server)
+run = client.player_load(server, players=4, duration_seconds=60)
+report = client.wait_for_job(run["job_id"], timeout=900)["result"]
+samples = report["samples"]
+activity = report["load"]
+```
 
 ## Moving a setup to another server
 
@@ -104,7 +172,14 @@ to also delete target JARs the source no longer has. Plugins only move between
 plugin servers, mods only between the same loader, and worlds or datapacks never
 move onto an older Minecraft version.
 
-`GET /api/v1/automation/jobs` lists the last 256 jobs accepted through that token.
+`GET /api/v1/automation/jobs` lists up to 256 jobs accepted through that token.
+Pending creations keep their slots even when newer jobs arrive. If the broker
+has already rotated the full job out of its 64-entry history, the same status
+and wait calls recover a compact receipt across restarts. It includes the job
+ID, type, timestamps and outcome, with only `result.instance_id` on success.
+Collect the result before depending on access to the new server. The next
+token creation request can clear receipts for jobs already collected or no
+longer mapped to a token. A receipt never grants another token access.
 Poll with `{"operation":"job_status","job_id":"..."}`, or call
 `GET /api/v1/automation/jobs/{job_id}/wait?timeout_seconds=12`, which returns as
 soon as the job finishes (`"finished": true`) or after up to 12 seconds

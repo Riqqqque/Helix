@@ -17,8 +17,8 @@ const LABELS: Record<string, string> = { veryeasy: 'Very easy', veryhard: 'Very 
 const modIcon = (mod: ValheimMod) => `https://gcdn.thunderstore.io/live/repository/icons/${encodeURIComponent(mod.package)}-${encodeURIComponent(mod.version)}.png`;
 const label = (value: string) => LABELS[value] ?? value.charAt(0).toUpperCase() + value.slice(1);
 
-export function ValheimSettingsFields({ value, onChange, disabled, creating = false }: {
-  value: ValheimSettings; onChange: (settings: ValheimSettings) => void; disabled: boolean; creating?: boolean;
+export function ValheimSettingsFields({ value, onChange, disabled, creating = false, loopback = false }: {
+  value: ValheimSettings; onChange: (settings: ValheimSettings) => void; disabled: boolean; creating?: boolean; loopback?: boolean;
 }) {
   const set = <K extends keyof ValheimSettings>(key: K, next: ValheimSettings[K]) => onChange({ ...value, [key]: next });
   return <div class="valheim-fields">
@@ -26,8 +26,8 @@ export function ValheimSettingsFields({ value, onChange, disabled, creating = fa
       <label class="field"><span>World name</span><input value={value.world} maxlength={80} disabled={disabled} onInput={e => set('world', e.currentTarget.value)} /><small>Loads the matching world in worlds_local. Valheim 1.0 uses a whole world folder; older saves use a .db/.fwl pair. A new name creates a new world; it does not rename or delete the old one.</small></label>
       <label class="field"><span>Join password</span><input type="password" autocomplete="new-password" value={value.password} minlength={5} maxlength={128} disabled={disabled} onInput={e => set('password', e.currentTarget.value)} /><small>{creating ? 'Leave blank to generate one; find it in Valheim settings after creation. ' : ''}At least 5 characters; cannot be part of the server name.</small></label>
     </div>
-    <label class="check-row"><input class="toggle-input" type="checkbox" checked={value.crossplay} disabled={disabled} onChange={e => set('crossplay', e.currentTarget.checked)} /><span><strong>Crossplay</strong><small>Steam, Xbox and Microsoft Store through PlayFab. Join by code or the server list, not a LAN or loopback IP. Console players cannot install client mods.</small></span></label>
-    <label class="check-row"><input class="toggle-input" type="checkbox" checked={value.public} disabled={disabled} onChange={e => set('public', e.currentTarget.checked)} /><span><strong>Show in the community server list</strong><small>Visibility only. This does not change host firewall rules or forward your router.</small></span></label>
+    <label class="check-row"><input class="toggle-input" type="checkbox" checked={!loopback && value.crossplay} disabled={disabled || loopback} onChange={e => set('crossplay', e.currentTarget.checked)} /><span><strong>Crossplay</strong><small>Steam, Xbox and Microsoft Store through PlayFab. Join by code or the server list, not a LAN or loopback IP. Console players cannot install client mods.</small></span></label>
+    <label class="check-row"><input class="toggle-input" type="checkbox" checked={!loopback && value.public} disabled={disabled || loopback} onChange={e => set('public', e.currentTarget.checked)} /><span><strong>Show in the community server list</strong><small>Visibility only. This does not change host firewall rules or forward your router.</small></span></label>
     <details class="valheim-options"><summary>World rules &amp; difficulty</summary>
       <p>Leave the preset unchanged to keep the world’s saved rules. Choosing a preset resets its modifiers on each start; the overrides below are applied after it. To clear old rules, choose Normal, then add your overrides.</p>
       <div class="form-grid">
@@ -114,7 +114,7 @@ export function ValheimPanel({ detail, csrfToken, canManage, onSessionExpired, o
     {notice && <p class="valheim-notice" role="status">{notice}</p>}
     {!status && !error && <p role="status">Loading Valheim configuration…</p>}
     {mode === 'settings' && settings && <>
-      <ValheimSettingsFields value={settings} onChange={setSettings} disabled={disabled} />
+      <ValheimSettingsFields loopback={detail.loopbackOnly === true} value={settings} onChange={setSettings} disabled={disabled} />
       <div class="dialog-actions"><button class="button button--primary" disabled={disabled} onClick={() => void save()}>{busy ? 'Saving…' : 'Save for next start'}</button></div>
       <div class="valheim-tools">
         <article><Icon name="security" size={22} /><h3>Admins &amp; access</h3><p>Edit adminlist.txt, bannedlist.txt and permittedlist.txt in the server root. Use one Platform_UserID per line from the player’s F2 screen or server log. A non-empty permitted list blocks everyone else.</p><button class="button button--quiet" onClick={() => files('')}>Open access files</button></article>

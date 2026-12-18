@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { createPoll, pollWhenVisible } from './polling';
 import { JobMeter } from './job-meter';
 import { StageText } from './hytale-sign-in';
 import { ApiError, getSystemOverview } from './api';
@@ -7,7 +8,6 @@ import {
   getJob,
   getHostInventory,
   getServers,
-  type HostInventory,
   type ManagedServer,
 } from './control-api';
 import {
@@ -36,7 +36,7 @@ import { HomeRoute, preloadHomeRoute } from './home-route';
 import { preloadDockerPanel } from './docker-panel-route';
 import { OverviewRoute, preloadOverviewRoute } from './overview-route';
 import { readHomeFocus, saveHomeFocus } from './home-layout';
-import { getHostIntegration, type HostIntegration } from './host-api';
+import { getHostIntegration } from './host-api';
 import { HooksRoute, preloadHooksRoute } from './hooks-route';
 import { StrandsRoute, preloadStrandsRoute } from './strands-route';
 import { GlobeRoute, preloadGlobeRoute } from './globe-route';
@@ -68,7 +68,7 @@ import {
   saveThemePreference,
   type ThemePreference,
 } from './theme';
-import type { AuthenticatedUser, SystemOverview } from './types';
+import type { AuthenticatedUser } from './types';
 import { useDashboardPreferences } from './use-dashboard-preferences';
 
 const EMPTY_RESOURCE = { data: null, phase: 'loading', error: null } as const;
@@ -129,139 +129,55 @@ function useActiveSection(): DashboardSectionId {
   return section;
 }
 
+function useDashboardResource<T>(
+  read: (token: string, signal: AbortSignal) => Promise<T>,
+  csrfToken: string,
+  onSessionExpired: () => void,
+  intervalMs: number | null,
+) {
+  const [resource, setResource] = useState<Resource<T>>(EMPTY_RESOURCE);
+  const enabled = intervalMs !== null;
+  const poll = useMemo(() => enabled ? createPoll(
+    (signal) => read(csrfToken, signal),
+    (data) => setResource({ data, phase: 'ready', error: null }),
+    (error) => {
+      if (isSessionError(error)) onSessionExpired();
+      else setResource((current) => ({
+        data: current.data,
+        phase: current.data === null ? 'error' : 'stale',
+        error: describeError(error),
+      }));
+    },
+    // Keep the last failure visible until a successful retry.
+    () => setResource((current) => current.phase === 'ready' ? { ...current, phase: 'refreshing' } : current),
+  ) : null, [csrfToken, enabled, onSessionExpired, read]);
+
+  useEffect(() => {
+    if (!poll) return;
+    void poll.tick();
+    return poll.stop;
+  }, [poll]);
+  useEffect(() => {
+    if (poll && intervalMs !== null) return pollWhenVisible(poll.tick, intervalMs);
+  }, [poll, intervalMs]);
+
+  return [resource, poll?.refresh] as const;
+}
+
 function useDashboardData(
   csrfToken: string,
   onSessionExpired: () => void,
   refreshIntervalMs: RefreshIntervalMs,
   hostIntegrationNeeded: boolean,
 ): DashboardData {
-  const [overview, setOverview] = useState<Resource<SystemOverview>>(EMPTY_RESOURCE);
-  const [inventory, setInventory] = useState<Resource<HostInventory>>(EMPTY_RESOURCE);
-  const [servers, setServers] = useState<Resource<ManagedServer[]>>(EMPTY_RESOURCE);
-  const [integration, setIntegration] = useState<Resource<HostIntegration>>(EMPTY_RESOURCE);
-  const liveInFlight = useRef(false);
-  const integrationGeneration = useRef(0);
-  const mounted = useRef(true);
-  const liveController = useRef<AbortController | null>(null);
-  const integrationController = useRef<AbortController | null>(null);
-
-  const refreshLive = useCallback(async (): Promise<void> => {
-    if (liveInFlight.current) return;
-    liveInFlight.current = true;
-    liveController.current?.abort();
-    const nextController = new AbortController();
-    liveController.current = nextController;
-    // Keep the last failure visible until a successful retry.
-    const markRefreshing = <T,>(current: Resource<T>): Resource<T> =>
-      current.phase === 'ready' ? { ...current, phase: 'refreshing' } : current;
-    setOverview(markRefreshing);
-    setInventory(markRefreshing);
-    setServers(markRefreshing);
-
-    const results = await Promise.allSettled([
-      getSystemOverview(csrfToken, nextController.signal),
-      getHostInventory(csrfToken, nextController.signal),
-      getServers(csrfToken, nextController.signal),
-    ]);
-    if (!mounted.current || nextController.signal.aborted) {
-      liveInFlight.current = false;
-      return;
-    }
-    if (results.some((result) => result.status === 'rejected' && isSessionError(result.reason))) {
-      liveInFlight.current = false;
-      onSessionExpired();
-      return;
-    }
-    const apply = <T,>(
-      result: PromiseSettledResult<T>,
-      setter: (update: (current: Resource<T>) => Resource<T>) => void,
-    ): void => {
-      if (result.status === 'fulfilled') {
-        setter(() => ({ data: result.value, phase: 'ready', error: null }));
-      } else {
-        setter((current) => ({
-          data: current.data,
-          phase: current.data === null ? 'error' : 'stale',
-          error: describeError(result.reason),
-        }));
-      }
-    };
-    apply(results[0], setOverview);
-    apply(results[1], setInventory);
-    apply(results[2], setServers);
-    liveInFlight.current = false;
-  }, [csrfToken, onSessionExpired]);
-
-  const refreshIntegration = useCallback(async (): Promise<void> => {
-    integrationController.current?.abort();
-    const generation = integrationGeneration.current + 1;
-    integrationGeneration.current = generation;
-    const nextController = new AbortController();
-    integrationController.current = nextController;
-    setIntegration((current) => ({
-      ...current,
-      phase: current.data === null ? 'loading' : 'refreshing',
-      error: null,
-    }));
-    try {
-      const next = await getHostIntegration(csrfToken, nextController.signal);
-      if (!mounted.current || nextController.signal.aborted || integrationGeneration.current !== generation) return;
-      setIntegration({ data: next, phase: 'ready', error: null });
-    } catch (error) {
-      if (!mounted.current || nextController.signal.aborted || integrationGeneration.current !== generation) return;
-      if (isSessionError(error)) onSessionExpired();
-      else {
-        setIntegration((current) => ({
-          data: current.data,
-          phase: current.data === null ? 'error' : 'stale',
-          error: describeError(error),
-        }));
-      }
-    }
-  }, [csrfToken, onSessionExpired]);
-
+  // Slow inventory reads should never delay the first server list or its next refresh.
+  const [overview, refreshOverview] = useDashboardResource(getSystemOverview, csrfToken, onSessionExpired, refreshIntervalMs);
+  const [inventory, refreshInventory] = useDashboardResource(getHostInventory, csrfToken, onSessionExpired, refreshIntervalMs);
+  const [servers, refreshServers] = useDashboardResource(getServers, csrfToken, onSessionExpired, refreshIntervalMs);
+  const [integration, refreshIntegration] = useDashboardResource(getHostIntegration, csrfToken, onSessionExpired, hostIntegrationNeeded ? 30_000 : null);
   const refresh = useCallback(async (): Promise<void> => {
-    await Promise.all([
-      refreshLive(),
-      hostIntegrationNeeded ? refreshIntegration() : Promise.resolve(),
-    ]);
-  }, [hostIntegrationNeeded, refreshIntegration, refreshLive]);
-
-  useEffect(() => {
-    mounted.current = true;
-    void refreshLive();
-    const refreshWhenVisible = (): void => {
-      if (document.visibilityState !== 'hidden') void refreshLive();
-    };
-    const timer = window.setInterval(refreshWhenVisible, refreshIntervalMs);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-    return () => {
-      liveController.current?.abort();
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
-    };
-  }, [refreshIntervalMs, refreshLive]);
-
-  useEffect(() => {
-    if (!hostIntegrationNeeded) return;
-    void refreshIntegration();
-    const refreshWhenVisible = (): void => {
-      if (document.visibilityState !== 'hidden') void refreshIntegration();
-    };
-    const timer = window.setInterval(refreshWhenVisible, 30_000);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-    return () => {
-      integrationController.current?.abort();
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
-    };
-  }, [hostIntegrationNeeded, refreshIntegration]);
-
-  useEffect(() => () => {
-    mounted.current = false;
-    liveController.current?.abort();
-    integrationController.current?.abort();
-  }, []);
+    await Promise.all([refreshOverview?.(), refreshInventory?.(), refreshServers?.(), refreshIntegration?.()]);
+  }, [refreshOverview, refreshInventory, refreshServers, refreshIntegration]);
 
   return {
     overview,
@@ -269,8 +185,8 @@ function useDashboardData(
     servers,
     integration,
     refresh,
-    isRefreshing: liveInFlight.current || (hostIntegrationNeeded &&
-      (integration.phase === 'loading' || integration.phase === 'refreshing')),
+    isRefreshing: [overview, inventory, servers, hostIntegrationNeeded ? integration : null]
+      .some((item) => item?.phase === 'loading' || item?.phase === 'refreshing'),
     refreshIntervalMs,
   };
 }

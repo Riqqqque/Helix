@@ -23,11 +23,23 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
-## Changes in the 1.16.2 source
+## Changes in the 1.17.0 source
 
 The [latest published release](https://github.com/Riqqqque/Helix/releases/latest) determines what
 the standard installer fetches. The source tree can be ahead of that tag.
 Check the installed version before relying on these features.
+
+- The dashboard uses HTTPS on the existing private port.
+  [Verify the certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
+  before signing in again or updating scripts.
+- [Smart import](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#smart-import)
+  reviews client mods and configuration files for new and existing Minecraft servers.
+- [Automation](https://github.com/Riqqqque/Helix/wiki/Automation-API) can create servers,
+  retrieve pending creation results after job history rotates, and run bounded
+  player simulations on temporary Java benchmarks with explicit permissions.
+- Live console updates pause while you read older entries.
+
+### Job progress in 1.16.1 and 1.16.2
 
 - The modpack update dialog shows the current step, including recovery if
   the new version fails to start.
@@ -86,6 +98,7 @@ Check the installed version before relying on these features.
 
 | Release | Highlights |
 | --- | --- |
+| 1.17.0 | Private HTTPS, Smart import, server creation and benchmark automation |
 | 1.16.2 | Accurate backup confirmations and readable progress counters |
 | 1.16.1 | Modpack update steps, backup progress and the time since Helix last replied |
 | 1.16.0 | Modpack update safeguards, per-server compression, staged restores and resumable downloads |

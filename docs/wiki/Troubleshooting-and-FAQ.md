@@ -54,13 +54,20 @@ Re-running the installer is safe. It keeps your settings, data, and servers.
 
 ## Cannot reach the dashboard
 
-Use the exact address the installer printed, such as `http://192.0.2.10:3100`.
+An upgrade from HTTP changes the browser origin. Save any unfinished work
+in the old tab, [verify the HTTPS certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
+and sign in again. A browser warning can also mean a different address, an
+expired certificate or an unexpected change to the gateway volume. Check
+the host before trusting a replacement. If you sent a token over plain HTTP,
+rotate it before retrying at the HTTPS address.
+
+Use the exact address the installer printed, such as `https://192.0.2.10:3100`.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `421 Misdirected Request` | You used a hostname, `localhost`, or another address. The gateway accepts only the exact configured Host | Use the IP address from `HELIX_GATEWAY_HOST` in `/opt/helix/helix.env` |
 | `403 Forbidden` on every page | Your device is outside the allowed client network | Check your device's address against `HELIX_ALLOWED_CLIENT_CIDR`. Re-run with `--reconfigure --cidr …` to change it |
-| `403` only when saving | The browser's Origin does not match `HELIX_BROWSER_ORIGIN`, for example through a proxy or a different address form | Open Helix at exactly `http://<address>:<port>` |
+| `403` only when saving | The browser's Origin does not match `HELIX_BROWSER_ORIGIN`, for example through a proxy or a different address form | Open Helix at exactly `https://<address>:<port>` |
 | Connection times out | UFW, another firewall, or a different network | Allow the port: `sudo ufw allow from 192.0.2.0/24 to any port 3100 proto tcp`, or re-run with `--open-firewall`. Check you are on the same LAN or VPN |
 | Connection refused | The containers are down or the address moved | Run `--check`. If it says the address is no longer on this server, re-run with `--reconfigure` |
 | Works from the laptop, not from the server itself | `127.0.0.1:3100` is not published | Use the LAN address on the server too |
@@ -279,7 +286,7 @@ Replace addresses with placeholders such as `192.0.2.10`.
 
 ### Is it safe to put Helix on the internet?
 
-No. Helix is a private-LAN release, serves plain HTTP, has no multi-factor
+No. Helix is a private-LAN release, has no multi-factor
 sign-in, and has not had a public-network security review. Keep the dashboard on
 your LAN and use Tailscale or a VPN from elsewhere. Forwarding a **game** port
 for players is fine; forwarding the dashboard port is not.

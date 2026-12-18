@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  followConsoleTail,
   getServerLogHistory,
   mergeLatestConsoleHistory,
   parseConsoleHistoryPage,
@@ -47,7 +48,7 @@ describe('persistent server console history', () => {
   });
 
   it('encodes opaque instance IDs and cursors in the history request', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(page), {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...page, instance_id: 'helix:id / unusual' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     }));
@@ -56,6 +57,24 @@ describe('persistent server console history', () => {
     const [path, request] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(path).toBe(`/api/v1/servers/helix%3Aid%20%2F%20unusual/logs/history?lines=100&cursor=${encodeURIComponent(page.next_cursor)}`);
     expect(request.headers).toMatchObject({ 'X-Helix-CSRF': 'csrf-token' });
+  });
+
+  it('rejects history for a different server', async () => {
+    vi.stubGlobal('fetch', async () => Response.json(page));
+    await expect(getServerLogHistory('helix:other', 'csrf')).rejects.toThrow(/different server/);
+  });
+
+  it('follows overlapping logs and retains a usable cursor across gaps and busy sessions', () => {
+    const entry = output('one');
+    const current = { entries: [entry], nextCursor: 'before' };
+    const next = { entries: [entry, output('two')], nextCursor: 'after' };
+    expect(followConsoleTail(current, current)).toBe(current);
+    expect(followConsoleTail(current, next)).toEqual({ entries: next.entries, nextCursor: 'before' });
+    expect(followConsoleTail({ ...current, entries: [output('gap')] }, next)).toBe(next);
+    expect(followConsoleTail({ ...current, entries: Array(2000).fill(entry) }, next)).toBe(next);
+    const large = output('x'.repeat(4 * 1024 * 1024));
+    expect(followConsoleTail({ ...current, entries: [large, entry] }, next)).toBe(next);
+    expect(followConsoleTail(next, { entries: [], nextCursor: null }).entries).toEqual([]);
   });
 
   it('appends only the new tail when live pages overlap', () => {
@@ -76,5 +95,41 @@ describe('persistent server console history', () => {
     const second = output('second');
     const third = output('third');
     expect(prependOlderConsoleHistory([second, third], [first, second])).toEqual([first, second, third]);
+  });
+
+  it('enforces the aggregate byte limit for multibyte output', () => {
+    const entries = ['a', '\u20ac'].map(text => ({ ...page.entries[0], text }));
+    expect(parseConsoleHistoryPage({ ...page, entries, page_text_byte_limit: 4 }).entries).toHaveLength(2);
+    expect(() => parseConsoleHistoryPage({ ...page, entries, page_text_byte_limit: 3 })).toThrow(/page limit/);
+  });
+
+  it('keeps the same rows on idle ticks, but distinguishes all metadata', () => {
+    const current = [output('before'), output('repeat')];
+    expect(mergeLatestConsoleHistory(current, [])).toBe(current);
+    expect(mergeLatestConsoleHistory(current, [output('repeat')])).toBe(current);
+    for (const field of [{ kind: 'command' as const }, { timestamp: 'now' }, { timestampUnixMs: 1 }, { bootStartedAt: 'then' }]) {
+      expect(mergeLatestConsoleHistory(current, [{ ...output('repeat'), ...field }])).toHaveLength(3);
+    }
+  });
+
+  it('finds the longest overlap in both directions for short repetitive pages', () => {
+    const pages = Array.from({ length: 63 }, (_, index) =>
+      [...(index + 1).toString(2).slice(1)].map(char => output(char)));
+    for (const left of pages) for (const right of pages) {
+      let n = Math.min(left.length, right.length);
+      while (n > 0 && !right.slice(0, n).every((row, i) => row.text === left[left.length - n + i]!.text)) n--;
+      const expected = [...left, ...right.slice(n)].map(row => row.text).join('');
+      expect(mergeLatestConsoleHistory(left, right).map(row => row.text).join('')).toBe(expected);
+      expect(prependOlderConsoleHistory(right, left).map(row => row.text).join('')).toBe(expected);
+    }
+  });
+
+  it('bounds comparisons for a repeated 200-line page with a mismatch at the end', () => {
+    let reads = 0;
+    const repeated = { ...output(''), get text() { reads++; return 'same'; } };
+    const incoming = Array<ConsoleHistoryEntry>(200).fill(repeated);
+    const current = [...incoming.slice(1), output('different')];
+    expect(mergeLatestConsoleHistory(current, incoming)).toHaveLength(400);
+    expect(reads).toBeLessThan(2000);
   });
 });

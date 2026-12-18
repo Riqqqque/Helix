@@ -2,9 +2,10 @@ import { ApiError, expectNumber, expectRecord, expectString, requestJson } from 
 
 export const MAX_STORAGE_UPLOAD_BYTES = 256 * 1024 * 1024;
 export const MAX_CUSTOM_JAR_UPLOAD_BYTES = 768 * 1024 * 1024;
+export const MAX_CLIENT_PACK_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 export const DEFAULT_UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
 
-export type FileUploadPurpose = 'storage' | 'custom_jar';
+export type FileUploadPurpose = 'storage' | 'custom_jar' | 'client_pack';
 
 export interface FileUploadStart {
   uploadId: string;
@@ -39,6 +40,7 @@ export function isSafeUploadName(name: string): boolean {
 }
 
 export function maxUploadBytes(purpose: FileUploadPurpose): number {
+  if (purpose === 'client_pack') return MAX_CLIENT_PACK_UPLOAD_BYTES;
   return purpose === 'custom_jar' ? MAX_CUSTOM_JAR_UPLOAD_BYTES : MAX_STORAGE_UPLOAD_BYTES;
 }
 
@@ -54,19 +56,33 @@ export function droppedTransferFiles(data: DataTransfer | null): File[] {
   return [...data.files];
 }
 
+const alphabet = new TextEncoder().encode('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/');
+const ascii = new TextDecoder();
+
 export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const step = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += step) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + step));
+  const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (typeof native === 'function') return native.call(bytes);
+
+  // Older browsers lack toBase64. Write the ASCII output directly instead
+  // of expanding every byte into a function argument and a binary string.
+  const encoded = new Uint8Array(Math.ceil(bytes.length / 3) * 4);
+  let out = 0;
+  for (let i = 0; i < bytes.length; i += 3) {
+    const word = (bytes[i]! << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    encoded[out++] = alphabet[word >>> 18]!;
+    encoded[out++] = alphabet[(word >>> 12) & 63]!;
+    encoded[out++] = alphabet[(word >>> 6) & 63]!;
+    encoded[out++] = alphabet[word & 63]!;
   }
-  return btoa(binary);
+  const padding = (3 - bytes.length % 3) % 3;
+  if (padding) encoded.fill(61, out - padding); // '='
+  return ascii.decode(encoded);
 }
 
 function parseUploadStart(value: unknown): FileUploadStart {
   const root = expectRecord(value, 'file upload');
   const purpose = expectString(root, 'purpose', 'file upload');
-  if (purpose !== 'storage' && purpose !== 'custom_jar') {
+  if (purpose !== 'storage' && purpose !== 'custom_jar' && purpose !== 'client_pack') {
     throw new ApiError('File upload returned an invalid purpose.');
   }
   return {
@@ -95,8 +111,8 @@ async function beginUpload(
   return requestJson('/api/v1/files/upload/begin', parseUploadStart, {
     method: 'POST',
     body:
-      purpose === 'custom_jar'
-        ? { target: { kind: 'custom_jar' }, name, expected_size: expectedSize }
+      purpose !== 'storage'
+        ? { target: { kind: purpose }, name, expected_size: expectedSize }
         : {
             target: { kind: 'directory', parent },
             name,
@@ -135,6 +151,9 @@ export async function uploadHostFile(input: {
   if (input.purpose === 'custom_jar' && !/\.jar$/iu.test(name)) {
     throw new Error('Drop a .jar file.');
   }
+  if (input.purpose === 'client_pack' && (!/\.zip$/iu.test(name) || input.file.size < 22 || input.file.size > MAX_CLIENT_PACK_UPLOAD_BYTES)) {
+    throw new Error('Choose a nonempty .zip file up to 2 GiB.');
+  }
   const maximum = maxUploadBytes(input.purpose);
   if (input.file.size === 0 || input.file.size > maximum) {
     throw new Error(
@@ -150,6 +169,7 @@ export async function uploadHostFile(input: {
     throw new Error('Choose a folder before uploading.');
   }
 
+  input.signal?.throwIfAborted();
   const started = await beginUpload(
     input.purpose,
     name,
@@ -162,12 +182,16 @@ export async function uploadHostFile(input: {
     DEFAULT_UPLOAD_CHUNK_BYTES,
   );
   try {
+    if (started.expectedSize !== input.file.size || started.purpose !== input.purpose) {
+      throw new Error('The host returned a different upload size or destination.');
+    }
     let offset = 0;
     while (offset < input.file.size) {
-      if (input.signal?.aborted === true) throw new Error('Upload cancelled.');
+      input.signal?.throwIfAborted();
       const end = Math.min(offset + chunkSize, input.file.size);
       const bytes = new Uint8Array(await input.file.slice(offset, end).arrayBuffer());
-      await requestJson('/api/v1/files/upload/chunk', ignoreResponse, {
+      input.signal?.throwIfAborted();
+      const ack = await requestJson('/api/v1/files/upload/chunk', value => expectRecord(value, 'upload progress'), {
         method: 'POST',
         body: {
           upload_id: started.uploadId,
@@ -179,9 +203,13 @@ export async function uploadHostFile(input: {
         timeoutMs: 45_000,
         signal: input.signal,
       });
+      if (ack.upload_id !== started.uploadId || ack.expected_size !== input.file.size || ack.bytes_written !== end) {
+        throw new Error('The host could not confirm the uploaded bytes. Please retry the upload.');
+      }
       offset = end;
       input.onProgress?.(Math.round((offset / input.file.size) * 100));
     }
+    input.signal?.throwIfAborted();
     return await requestJson('/api/v1/files/upload/finish', parseUploadedPath, {
       method: 'POST',
       body: { upload_id: started.uploadId, purpose: input.purpose },

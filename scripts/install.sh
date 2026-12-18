@@ -335,7 +335,7 @@ detect_network() {
     PORT="${PORT:-$(env_value HELIX_LAN_PORT)}"
     if [ -n "$LAN_IP" ] && [ -n "$LAN_CIDR" ] && [ -n "$PORT" ]; then
       ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx "$LAN_IP"         || die "the saved address $LAN_IP is no longer on this server; re-run with --reconfigure"
-      info "Keeping saved settings: http://$LAN_IP:$PORT for $LAN_CIDR (use --reconfigure to change)"
+      info "Keeping saved settings: https://$LAN_IP:$PORT for $LAN_CIDR (use --reconfigure to change)"
       return
     fi
   fi
@@ -377,7 +377,7 @@ detect_network() {
   if ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q . && ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PROJECT"; then
     die "port $PORT is already in use on this server; choose another with --port"
   fi
-  info "Helix will be at http://$LAN_IP:$PORT for computers on $LAN_CIDR"
+  info "Helix will be at https://$LAN_IP:$PORT for computers on $LAN_CIDR"
 }
 
 # ---------------------------------------------------------------- setup --
@@ -476,10 +476,10 @@ HELIX_LAN_PORT=$PORT
 HELIX_BROKER_GID=$BROKER_GID
 HELIX_TERMINAL_GID=$TERMINAL_GID
 HELIX_GATEWAY_HOST=$LAN_IP
-HELIX_BROWSER_ORIGIN=http://$LAN_IP:$PORT
+HELIX_BROWSER_ORIGIN=https://$LAN_IP:$PORT
 HELIX_ALLOWED_CLIENT_CIDR=$LAN_CIDR
 HELIX_SECONDARY_GATEWAY_HOST=unused.invalid
-HELIX_SECONDARY_BROWSER_ORIGIN=http://unused.invalid
+HELIX_SECONDARY_BROWSER_ORIGIN=https://unused.invalid
 HELIX_SECONDARY_ALLOWED_CLIENT_CIDR=192.0.2.254/32
 HELIX_DATA_DIR=$SRV_ROOT/dashboard/data
 HELIX_BACKUP_DIR=$SRV_ROOT/dashboard/backups
@@ -617,21 +617,40 @@ configure_firewall() {
   fi
 }
 
+gateway_certificate() {
+  docker exec "$PROJECT-gateway" cat /var/lib/helix-tls/identity/cert.pem
+}
+
+# Pin the certificate from the local Docker socket, never from the LAN.
+gateway_status() {
+  local cert code
+  cert="$(mktemp)" || return 1
+  if gateway_certificate > "$cert"; then
+    code="$(curl --noproxy '*' --max-time 5 --cacert "$cert" -s -o /dev/null -w '%{http_code}' "https://$1:$2/healthz" 2>/dev/null || true)"
+    printf '%s' "$code"
+  fi
+  rm -f "$cert"
+}
+
 verify_install() {
   step "Checking the dashboard responds"
   local code="" tries=0
   while [ "$tries" -lt 20 ]; do
-    code="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $LAN_IP" "http://$LAN_IP:$PORT/healthz" 2>/dev/null || true)"
+    code="$(gateway_status "$LAN_IP" "$PORT")"
     [ "$code" = 204 ] && break
     sleep 2; tries=$((tries + 1))
   done
-  [ "$code" = 204 ] || die "the dashboard did not answer at http://$LAN_IP:$PORT (status ${code:-none}); run '$0 --check'"
-  info "http://$LAN_IP:$PORT is answering"
+  [ "$code" = 204 ] || die "the dashboard did not answer at https://$LAN_IP:$PORT (status ${code:-none}); run '$0 --check'"
+  info "https://$LAN_IP:$PORT is answering"
 }
 
 summary() {
   printf '\n%s%sHelix is running.%s\n\n' "$BOLD" "$GREEN" "$RESET"
-  say "  Open ${BOLD}http://$LAN_IP:$PORT${RESET} from any computer on $LAN_CIDR."
+  say "  Open ${BOLD}https://$LAN_IP:$PORT${RESET} from any computer on $LAN_CIDR."
+  say "  Verify this certificate fingerprint before trusting it on a client."
+  docker exec "$PROJECT-gateway" openssl x509 -in /var/lib/helix-tls/identity/cert.pem -noout -sha256 -fingerprint -enddate
+  say "  Export the public certificate on the server with"
+  say "  docker exec $PROJECT-gateway cat /var/lib/helix-tls/identity/cert.pem > helix.crt"
   if [ -n "$TOKEN" ]; then
     if [ -n "$TOKEN_FILE" ]; then
       (umask 077; printf '%s\n' "$TOKEN" > "$TOKEN_FILE")
@@ -681,8 +700,8 @@ run_check() {
     if ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx "$ip"; then ok "$ip is still an address of this server"
     else bad "$ip is no longer an address of this server; re-run the installer with --reconfigure"; fi
     local code
-    code="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $ip" "http://$ip:$port/healthz" 2>/dev/null || true)"
-    [ "$code" = 204 ] && ok "dashboard answers at http://$ip:$port" || bad "dashboard does not answer at http://$ip:$port (status ${code:-none})"
+    code="$(gateway_status "$ip" "$port")"
+    [ "$code" = 204 ] && ok "dashboard answers at https://$ip:$port" || bad "dashboard does not answer at https://$ip:$port (status ${code:-none})"
   fi
   if [ "$problems" -eq 0 ]; then say "${GREEN}Everything looks good.${RESET}"; return 0; fi
   say "${YELLOW}$problems problem(s) found.${RESET} Re-running the installer repairs most of them."

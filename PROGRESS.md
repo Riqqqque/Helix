@@ -1,12 +1,24 @@
 # Helix Progress
 
-Last updated: 2026-12-15
+Last updated: 2026-12-18
 
 This is the implementation ledger. [ROADMAP.md](ROADMAP.md) describes intended
 ordering; it is not evidence that a feature works.
 
 Status vocabulary: **NOT STARTED**, **DESIGNING**, **IMPLEMENTING**,
 **IMPLEMENTED — UNVALIDATED**, **TESTED**, **BLOCKED**, **COMPLETE**.
+
+## 1.17.0
+
+The private gateway terminates HTTPS with a persistent per-installation
+certificate. Each client must verify it before use. Token creation receipts
+survive rotation of the main job list. Explicit permissions now cover server
+creation and simulated player load on temporary Minecraft worlds.
+
+Smart import stages and checks client files separately from normal startup.
+Existing servers require a fresh review, a stopped game, a trial and a
+verified recovery backup before the swap. The console preserves the reading
+position during live updates. Dashboard panels refresh independently.
 
 ## 1.16.2
 

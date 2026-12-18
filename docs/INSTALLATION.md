@@ -225,7 +225,10 @@ implemented broker can create narrowly scoped, named UFW allow rules in the
 private container deployment, but this is not wired into the local installer
 and has not passed the public live-firewall validation matrix.
 
-Security headers and cookie behavior depend on whether `helixd` terminates TLS or receives verified proxy metadata. Forwarded headers are ignored unless the peer is in an explicit trusted-proxy configuration. Setup and health endpoints reveal minimal unauthenticated information.
+The [Compose gateway](CONTAINER-DEPLOYMENT.md#verify-the-gateway-certificate)
+terminates private HTTPS, adds Secure cookie flags and drops forwarded
+headers. The Rust application listens on loopback inside the shared network
+namespace. A different proxy or public entry point requires separate review.
 
 ## Upgrades
 

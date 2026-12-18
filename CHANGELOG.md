@@ -4,6 +4,46 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.17.0 - 2026-12-18
+
+- The private gateway uses HTTPS on the existing LAN port. Before signing
+  in, verify the new certificate against the host fingerprint. Save drafts
+  before upgrading, sign in again over HTTPS and update automation URLs.
+  The private gateway identity persists in a dedicated Docker volume.
+- Tokens can retrieve pending server creation results after the host rotates
+  the original job out of history or restarts. Use the same job ID and token
+  to collect the result before retrying a creation.
+
+- Dashboard panels refresh independently. Server tools load on demand, and
+  live console updates pause while you read older entries. Jump to latest
+  resumes them. Load older can fill gaps after a tab was in the background.
+- Network and globe views skip unnecessary game queries. Server list and
+  detail views can share CPU and memory readings for four seconds. Reboot
+  checks still request fresh player information and block on Docker errors.
+- Uploads encode chunks faster and verify host progress before finishing.
+  Smart Import checks file hashes during extraction and preserves the original
+  tree if rollback fails.
+- Automation rechecks credentials before returning delayed results. Recent
+  job activity no longer displaces pending creations from a token's history.
+
+- Review Minecraft drops before creating a server or adding files to a
+  stopped modded server. Helix lists replacements, skips unchanged files,
+  quarantines broken or incompatible JARs and tests the pack on a temporary
+  world. Existing imports get a verified recovery backup and an atomic swap.
+
+- Smart import accepts a Minecraft instance folder, mods and config folders,
+  or a ZIP. A detected CurseForge release leads to the matching publisher
+  files first. Local imports require exact versions and use manual mod updates.
+- New and updated packs check staged mod metadata and keep excluded JARs in
+  disabled-mods. A fresh local import can retry once after a confirmed client
+  crash. Ordinary restarts skip this work.
+- Server tokens can provision servers and upload creation files with explicit
+  permission. Existing tokens keep their previous scope.
+- New servers can publish ports on the host loopback interface. Java creation
+  also supports a fixed seed, local offline clients and expiring test worlds.
+- Request fresh TPS and MSPT readings or run a bounded player load test on
+  a temporary Java server. Load tests require separate token permission.
+
 ## 1.16.2 - 2026-12-15
 
 - The backup dialog explains that a stopped server stays stopped. After

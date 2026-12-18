@@ -227,6 +227,14 @@ pub enum BrokerRequest {
     },
     ServerInventoryHealth {},
     ServerManagerReadiness {},
+    ServerTickMetrics {
+        instance_id: String,
+    },
+    ServerPlayerLoad {
+        instance_id: String,
+        players: u8,
+        duration_seconds: u16,
+    },
     ServerDetail {
         instance_id: String,
     },
@@ -368,6 +376,12 @@ pub enum BrokerRequest {
     CreateMinecraftModpack {
         spec: MinecraftModpackCreateSpec,
     },
+    ReviewClientPack {
+        spec: ClientPackReview,
+    },
+    ApplyClientPack {
+        spec: ClientPackApply,
+    },
     #[serde(rename = "create_vrising")]
     CreateVRising {
         spec: VRisingCreateSpec,
@@ -428,6 +442,12 @@ pub enum BrokerRequest {
     },
     MigrateServer {
         spec: ServerMigrateSpec,
+    },
+    /// Internal envelope from the dashboard after token authorization. The
+    /// public operation allowlist must never accept this variant directly.
+    TokenCreate {
+        request: Value,
+        pending: Vec<String>,
     },
     JobStatus {
         job_id: String,
@@ -1121,6 +1141,7 @@ pub enum ServerNetworkExposure {
     #[default]
     Private,
     Public,
+    Loopback,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1181,6 +1202,12 @@ pub enum MinecraftDifficulty {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MinecraftCreateSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benchmark_minutes: Option<u16>,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub online_mode: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pumpkin_bedrock_port: Option<u16>,
     pub name: String,
@@ -1785,7 +1812,45 @@ fn validate_dedicated_name(name: &str) -> Result<(), String> {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct ClientPackImport {
+    pub source_path: String,
+    pub minecraft_version: String,
+    pub loader: String,
+    pub loader_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPackReview {
+    pub source_path: String,
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub minecraft_version: String,
+    #[serde(default)]
+    pub loader: String,
+    #[serde(default)]
+    pub loader_version: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPackApply {
+    pub source_path: String,
+    pub instance_id: String,
+    pub review_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MinecraftModpackCreateSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benchmark_minutes: Option<u16>,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub online_mode: bool,
     pub name: String,
     pub memory_mb: u32,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -1797,10 +1862,14 @@ pub struct MinecraftModpackCreateSpec {
     pub network_exposure: ServerNetworkExposure,
     pub start_on_boot: bool,
     pub eula_accepted: bool,
+    #[serde(default)]
     pub project_id: String,
+    #[serde(default)]
     pub version_id: String,
     #[serde(default, skip_serializing_if = "is_modrinth_provider")]
     pub provider: ModpackProvider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_import: Option<ClientPackImport>,
 }
 
 fn is_modrinth_provider(provider: &ModpackProvider) -> bool {
@@ -1809,6 +1878,10 @@ fn is_modrinth_provider(provider: &ModpackProvider) -> bool {
 
 fn is_content_catalog(catalog: &MarketplaceCatalog) -> bool {
     matches!(catalog, MarketplaceCatalog::Content)
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1967,13 +2040,23 @@ pub enum TerrariaSoftware {
 pub enum FileUploadPurpose {
     Storage,
     CustomJar,
+    ClientPack,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FileUploadTarget {
-    Directory { parent: String },
+    Directory {
+        parent: String,
+    },
     CustomJar,
+    TokenJar {
+        owner: String,
+    },
+    ClientPack {
+        #[serde(default)]
+        owner: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -2173,6 +2256,9 @@ mod tests {
     fn create_spec_has_stable_wire_shape() {
         let request = BrokerRequest::CreateMinecraft {
             spec: MinecraftCreateSpec {
+                level_seed: None,
+                benchmark_minutes: None,
+                online_mode: true,
                 pumpkin_bedrock_port: None,
                 name: "Survival".to_owned(),
                 software: MinecraftSoftware::Paper,
@@ -2277,6 +2363,9 @@ mod tests {
 
         let custom = serde_json::to_value(BrokerRequest::CreateMinecraft {
             spec: MinecraftCreateSpec {
+                level_seed: None,
+                benchmark_minutes: None,
+                online_mode: true,
                 pumpkin_bedrock_port: None,
                 name: "Private build".to_owned(),
                 software: MinecraftSoftware::Custom,
@@ -2796,6 +2885,9 @@ mod tests {
 
         let create = serde_json::to_value(BrokerRequest::CreateMinecraftModpack {
             spec: MinecraftModpackCreateSpec {
+                level_seed: None,
+                benchmark_minutes: None,
+                online_mode: true,
                 name: "Fabric Adventure".to_owned(),
                 memory_mb: 6144,
                 cpu_millis: 0,
@@ -2807,6 +2899,7 @@ mod tests {
                 project_id: "AABBcc11".to_owned(),
                 version_id: "version22".to_owned(),
                 provider: ModpackProvider::Modrinth,
+                client_import: None,
             },
         })
         .expect("serialize modpack create");

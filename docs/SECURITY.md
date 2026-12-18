@@ -113,8 +113,18 @@ The browser cookie is `HttpOnly`, host-only, `SameSite=Strict`, and scoped to
 `/`. By default Helix enforces a 30-minute idle deadline and an eight-hour
 absolute deadline. Settings can turn that expiry off so the same cookie lasts
 until logout or a password change (capped at 400 days). CSRF pairing and
-credential-change revocation stay required. A reviewed HTTPS deployment must
-add the appropriate Secure/host-prefix policy.
+credential-change revocation stay required. The private gateway adds
+`Secure` to session and terminal ticket cookies. It terminates HTTPS on the
+published port and proxies over loopback inside the container network
+namespace. The internal API keeps its cookie names and local HTTP behavior.
+
+The per-installation self-signed leaf is held in the `gateway-tls` volume.
+[Verify its fingerprint](CONTAINER-DEPLOYMENT.md#verify-the-gateway-certificate)
+through the trusted host before installing client trust. The gateway refuses
+cleartext API traffic. Any credential sent to an HTTP URL has already crossed
+the network in cleartext, even if the gateway rejects the request. Rotate
+such credentials. Keep the dashboard private and avoid hosting untrusted
+services under the same hostname.
 
 Every protected route requires the session cookie and the current session-bound
 `X-Helix-CSRF` proof. The frontend stores only that proof in origin-scoped

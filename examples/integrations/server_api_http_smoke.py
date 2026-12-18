@@ -1,6 +1,7 @@
 import base64
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -10,16 +11,19 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 
 if os.environ.get('HELIX_DISPOSABLE_API_TEST') != '1':
     raise SystemExit('Run only in the disposable linux-test Docker target, with HELIX_DISPOSABLE_API_TEST=1')
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helix_client import HelixClient, HelixTokenClient, HelixError
 
-root = Path('/dev/shm/server-api-probe')
+# A real import checks the host's 2 GiB free-space reserve. Docker's
+# default shared-memory filesystem is too small even for this tiny fixture.
+root = Path('/probe-fixtures/server-api-probe')
 general_storage = Path('/probe-general-storage')
 general_storage.mkdir(mode=0o700)
-root.mkdir(mode=0o755)
+root.mkdir(mode=0o755,parents=True)
 for name in ('state', 'instances', 'backups', 'socket'):
     (root / name).mkdir(mode=0o755)
 broker_config = Path('/probe-broker.json')
@@ -94,6 +98,26 @@ with open('/probe-api.log','w') as log:
         client.request('POST','/api/v1/setup/owner',{'bootstrapToken':tokens[0],'loginName':'integration.test','displayName':'Integration Test','password':password})
         client.login('integration.test',password)
         assert client.request('GET','/api/v1/openapi.json') == json.loads(Path('/build/docs/openapi.json').read_text())
+        pack = io.BytesIO()
+        with zipfile.ZipFile(pack, 'w') as archive:
+            archive.writestr('mods/disguised.jar', b'not a JAR')
+            archive.writestr('config/example.toml', b'example=true')
+            archive.writestr('saves/world/level.dat', b'never install')
+        upload = '/api/v1/files/upload/'
+        started_pack = client.request('POST', upload+'begin', {
+            'target': {'kind':'client_pack'}, 'name':'unexpected.zip', 'expected_size':len(pack.getvalue())})
+        chunk = {'purpose':'client_pack', 'upload_id':started_pack['upload_id']}
+        client.request('POST',upload+'chunk',{**chunk,'offset':0,'data_base64':base64.b64encode(pack.getvalue()).decode()})
+        source = client.request('POST',upload+'finish',chunk)['path']
+        review = '/api/v1/servers/minecraft/modpacks/review'
+        spec = {'source_path':source,'minecraft_version':'1.21.1','loader':'fabric','loader_version':'0.16.14'}
+        expect_failure(lambda:client.request('POST',review,{**spec,'source_path':str(uuid.uuid4())+'.zip'}),403)
+        ticket = client.request('POST',review,spec)
+        report = client.wait_for_job(ticket['job_id'],timeout=15,interval=0.1)['result']
+        assert report['can_apply'] is False and report['quarantined']==['mods/disguised.jar']
+        assert report['ignored']==['saves/world/level.dat'] and report['install']==['config/example.toml']
+        assert len(report['review_id'])==64 and not list((root/'instances').glob('.helix-review-*'))
+        print('PASS: dashboard smart review, upload ownership, corrupt JAR, ignored world, empty pack block.')
         policy_path = '/api/v1/servers/' + ids[0] + '/backup-policy'
         policy = {'keep_count': 0, 'keep_days': 0}
         initial = client.request('PUT', policy_path, policy)
@@ -161,6 +185,31 @@ with open('/probe-api.log','w') as log:
         expect_failure(lambda:scoped.execute('host_inventory'),403)
         expect_failure(lambda:scoped.execute('valheim_manage',instance_id=ids[4],request={'action':'status'}),403)
         expect_failure(lambda:scoped.execute('job_status',job_id='not-owned'),403)
+        # The disposable host has no Java or Docker. Reject EULA before any
+        # network or game activity and prove the queued job stays token-private.
+        spec = dict(name="Token test", software="vanilla", version="1.21.1", level_seed="9000",
+                    online_mode=False, network_exposure="loopback", memory_mb=1024, max_players=2,
+                    start_on_boot=False, eula_accepted=False)
+        expect_failure(lambda: scoped.create_server("minecraft", spec), 403)
+        creator = client.request('POST', '/api/v1/auth/server-tokens',
+                                 dict(name='provision', servers=[], permissions=['create'], expires_in_days=1))
+        with_token = HelixTokenClient('http://127.0.0.1:8080', creator['token'])
+        expect_failure(lambda: with_token.server_capabilities(ids[0]), 403)
+        expect_failure(lambda: with_token.create_benchmark(spec), 403)
+        expect_failure(lambda: with_token.tick_metrics(ids[0]), 403)
+        expect_failure(lambda: scoped.player_load(ids[0], players=1, duration_seconds=10), 403)
+        expect_failure(lambda: with_token.create_server("minecraft", {**spec, "network_exposure": "public"}), 403)
+        expect_failure(lambda: with_token.create_server("minecraft", {**spec, "software":"custom",
+                        "custom_jar":{"java_version":21,"source_path":"/not-an-upload.jar"}}), 403)
+        expect_failure(lambda: with_token.execute("begin_file_upload", target={"kind":"directory", "parent":"/"},
+                        name="forbidden", expected_size=8), 403)
+        job_id = with_token.create_server("minecraft", spec)["job_id"]
+        expect_failure(lambda: scoped.wait_job(job_id, timeout_seconds=0), 403)
+        result = with_token.wait_job(job_id, timeout_seconds=3)
+        assert result["status"] == "failed" and "EULA" in result["error"], result
+        assert with_token.job_status(job_id)["id"] == job_id
+        expect_failure(lambda: with_token.server_capabilities(ids[0]), 403)
+        client.request('DELETE','/api/v1/auth/server-tokens/'+creator['id'],{})
         client.request('DELETE','/api/v1/auth/server-tokens/'+issued['id'],{})
         expect_failure(lambda:scoped.server_capabilities(ids[0]),401)
         client.logout()
