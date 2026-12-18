@@ -1,0 +1,39 @@
+name: Archive gateway
+on:
+  push:
+    branches: [rique/installer-gateway]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check gateway from an installer archive
+        run: |
+          set -euo pipefail
+          work=/opt/helix/releases/archive
+          sudo install -d -m 0755 "$work"
+          git archive --format=tar.gz --prefix=helix/ HEAD | sudo tar -xzf - -C "$work" --strip-components=1 --no-same-owner
+          cd "$work"
+          ls -ld /opt . deploy/nginx/*
+          python3 -c 'import os;print(os.listxattr("deploy/nginx/15-helix-tls.envsh"))'
+          sudo docker build -q --target gateway -t archive-check .
+          docker run --rm --entrypoint sh archive-check -c 'id; ls -l /docker-entrypoint.d/15* /etc/nginx/templates; test -x /docker-entrypoint.d/15-helix-tls.envsh || echo "Missing execute bit"'
+          docker run -d --name probe --init --memory=64m --cpus=0.5 --pids-limit=64 \
+            --network none --cap-drop ALL --security-opt no-new-privileges:true --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777 \
+            --tmpfs /etc/nginx/conf.d:rw,noexec,nosuid,nodev,size=1m,uid=101,gid=101,mode=0755 \
+            --volume /var/lib/helix-tls \
+            -e HELIX_GATEWAY_HOST=192.0.2.10 -e HELIX_BROWSER_ORIGIN=https://192.0.2.10:3100 \
+            -e HELIX_ALLOWED_CLIENT_CIDR=192.0.2.0/24 -e HELIX_SECONDARY_GATEWAY_HOST=unused.invalid \
+            -e HELIX_SECONDARY_BROWSER_ORIGIN=https://unused.invalid \
+            -e HELIX_SECONDARY_ALLOWED_CLIENT_CIDR=192.0.2.254/32 archive-check
+          sleep 2
+          docker logs probe
+          docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' probe
+          docker exec probe curl -fsS --cacert /var/lib/helix-tls/identity/cert.pem \
+            --resolve 192.0.2.10:3000:127.0.0.1 https://192.0.2.10:3000/gateway-healthz
