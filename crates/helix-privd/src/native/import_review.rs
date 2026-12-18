@@ -825,9 +825,17 @@ esac
         assert_eq!(same["can_apply"], false);
         assert_eq!(same["ignored"], json!(["config/x.toml"]));
         m.docker_binary = PathBuf::from("/bin/true");
-        m.restore_backup(id, applied["backup_id"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(fs::read(&config).unwrap(), b"edited");
+        let result = m.restore_backup(id, applied["backup_id"].as_str().unwrap());
+        if rustix::process::geteuid().is_root() {
+            result.unwrap();
+            assert_eq!(fs::read(&config).unwrap(), b"edited");
+            assert_eq!(fs::metadata(root.join("server.jar")).unwrap().uid(), 0);
+        } else {
+            // Restore must refuse to publish a launcher it cannot protect.
+            assert!(result.unwrap_err().contains("could not protect server.jar"));
+            assert_eq!(fs::read(&config).unwrap(), b"new");
+        }
+        assert_eq!(fs::read(root.join("server.jar")).unwrap(), b"launcher");
         assert_eq!(fs::read(root.join("world")).unwrap(), b"current");
     }
 }

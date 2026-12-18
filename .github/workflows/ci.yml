@@ -72,6 +72,7 @@ jobs:
           test -x "$test_binary"
           sudo "$test_binary" --ignored --exact native::modpacks::tests::failed_boot_rollback_restores_the_complete_backup_including_world_data
           sudo "$test_binary" --ignored --exact native::tests::shutdown_write_cannot_revert_saved_minecraft_settings
+          sudo "$test_binary" --exact native::import_review::tests::existing_config_import_rejects_pending_and_stale_then_trials_backs_up_and_restores
 
       - name: Check packaging shell syntax
         if: matrix.toolchain == 'stable'
