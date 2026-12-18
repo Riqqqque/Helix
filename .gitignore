@@ -16,3 +16,4 @@ coverage/
 __pycache__/
 *.pyc
 /.cursor/
+/deploy/benchmark/node_modules/

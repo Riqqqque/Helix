@@ -532,6 +532,7 @@ impl NativeManager {
                 prune_analytics(&root, minute);
             }
         }
+        self.sweep_expired_benchmarks(&manifests);
     }
 
     pub fn player_analytics(&self, id: &str, range: &str) -> Result<Value, String> {

@@ -267,8 +267,13 @@ container on the host is unchanged, and runs `helixctl ready`. If any step
 fails, it puts back the previous binaries and images and records the result in
 `/var/lib/helix/updates/last-result.json`.
 
-The browser reloads when the new dashboard answers. Game containers, AMP, and
-Plex keep running. Helix does not reboot the host.
+Game containers, AMP and Plex keep running. Helix does not reboot the host.
+When crossing from HTTP to HTTPS, the old page may lose its connection.
+[Check the certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
+over trusted SSH, open the HTTPS address and sign in again. Update your
+scripts before sending any credentials. If a rollback restores the old HTTP
+gateway, keep those scripts stopped until you have checked the running
+version and transport.
 
 Follow an update from the server:
 

@@ -85,7 +85,12 @@ for every option.
 ```text
 Helix is running.
 
-  Open http://192.0.2.10:3100 from any computer on 192.0.2.0/24.
+  Open https://192.0.2.10:3100 from any computer on 192.0.2.0/24.
+  Verify this certificate fingerprint before trusting it on a client.
+  sha256 Fingerprint=<fingerprint>
+  notAfter=<expiry>
+  Export the public certificate on the server with
+  docker exec server-dashboard-gateway cat /var/lib/helix-tls/identity/cert.pem > helix.crt
   One-time owner setup token: <token>
   Paste it within 15 minutes, then create your login.
 
@@ -99,10 +104,18 @@ If the server has only a public address, as many cloud VPS plans do, the
 installer stops instead of exposing the dashboard. See
 [Using Helix away from home](#using-helix-away-from-home).
 
+## Check the certificate
+
+Helix uses HTTPS with its own certificate on your LAN. [Verify the
+fingerprint](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
+against the installer or your trusted server console. Set up trust for that
+certificate on each device before entering a setup token or password. Stop if
+the fingerprint differs.
+
 ## Create the owner account
 
 1. On your laptop, open the address the installer printed, for example
-   `http://192.0.2.10:3100`. Use the IP address exactly as printed. A hostname
+   `https://192.0.2.10:3100`. Use the IP address exactly as printed. A hostname
    or `localhost` is refused.
 2. Paste the one-time owner setup token.
 3. Choose a login name, a display name (Home greets you with it), and a
@@ -154,7 +167,8 @@ Helix from. The installer sets one client range, and a `/32` allows exactly
 one device. This moves Helix from its LAN address to the Tailscale address; to
 keep both, set up the
 [secondary entry point](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#secondary-entry-point)
-instead. `--reconfigure` rewrites both settings
+instead. Changing the address may require a [new certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate).
+`--reconfigure` rewrites both settings
 files, so pass any `--storage` folders again. On a VPS with only a public address,
 join it to Tailscale first, then install with `--lan-ip` set to its Tailscale
 address.

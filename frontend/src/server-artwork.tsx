@@ -1,3 +1,4 @@
+import { bytesToBase64 } from './file-upload';
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError } from './api';
 import { serverIsLive, type ManagedServer } from './control-api';
@@ -76,14 +77,6 @@ interface PreparedServerIcon {
   bytes: number;
   width: number;
   height: number;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let offset = 0; offset < bytes.length; offset += 32_768) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
-  }
-  return btoa(binary);
 }
 
 function canvasBlob(

@@ -9,10 +9,93 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from helix_client import HelixClient, HelixError
+from helix_client import HelixClient, HelixError, HelixTokenClient
 
 
 class ContractTests(unittest.TestCase):
+    def test_benchmark_creation_and_measurement(self):
+        client = HelixTokenClient("http://127.0.0.1", "A" * 43)
+        spec = {"network_exposure": "public", "start_on_boot": True, "level_seed": "775"}
+        with patch.object(client, "execute") as execute:
+            for minutes in (4, 181, 1.5, True):
+                with self.assertRaises(ValueError):
+                    client.create_benchmark(spec, minutes=minutes)
+            for players, seconds in ((0, 10), (17, 20), (5, 9), (16, 301), (True, 10)):
+                with self.assertRaises(ValueError):
+                    client.player_load("helix:fixture", players=players, duration_seconds=seconds)
+            execute.assert_not_called()
+            client.create_benchmark(spec, minutes=15, modpack=True)
+            execute.assert_called_once_with("create_minecraft_modpack", spec={
+                "level_seed": "775", "benchmark_minutes": 15, "online_mode": False,
+                "network_exposure": "loopback", "start_on_boot": False,
+            })
+            self.assertEqual(spec["network_exposure"], "public")
+            client.tick_metrics("helix:fixture")
+            execute.assert_called_with("server_tick_metrics", instance_id="helix:fixture")
+            client.player_load("helix:fixture", players=16, duration_seconds=300)
+            execute.assert_called_with("server_player_load", instance_id="helix:fixture",
+                                       players=16, duration_seconds=300)
+
+    @patch("helix_client.time.sleep")
+    def test_upload_waits_only_for_explicit_pre_dispatch_limits(self, sleep):
+        client = HelixTokenClient("http://127.0.0.1", "A" * 43)
+        start = {"upload_id": "opaque", "purpose": "client_pack", "max_chunk_bytes": 5}
+        limited = HelixError(429, "token_rate_limited")
+        with patch.object(client, "execute") as execute, tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pack.zip"
+            path.write_bytes(b"abc")
+            execute.side_effect = [start, limited, {"bytes_written": 3}, {"path": "ok"}]
+            self.assertEqual(client.upload_creation_file(path), "ok")
+            sleep.assert_called_once_with(60)
+            self.assertEqual(execute.call_args_list[1], execute.call_args_list[2])
+            for error in (HelixError(None, "transport_error_outcome_unknown"), HelixError(429, "unknown")):
+                execute.reset_mock()
+                execute.side_effect = [start, error, {}]
+                with self.assertRaises(HelixError):
+                    client.upload_creation_file(path)
+                self.assertEqual(execute.call_count, 3)
+                self.assertEqual(execute.call_args.args, ("abort_file_upload",))
+            execute.reset_mock()
+            execute.side_effect = [limited] * 3
+            with self.assertRaises(HelixError):
+                client.upload_creation_file(path)
+            self.assertEqual(execute.call_count, 3)
+            execute.reset_mock()
+            execute.side_effect = limited
+            with self.assertRaises(HelixError):
+                client.create_server("minecraft", {})
+            self.assertEqual(execute.call_count, 1)
+            self.assertEqual(sleep.call_count, 3)
+
+    def test_creation_targets_and_chunked_upload(self):
+        client = HelixTokenClient("http://127.0.0.1", "A" * 43)
+        with patch.object(client, "execute") as execute:
+            spec = {"name": "demo"}
+            client.create_server("minecraft_modpack", spec)
+            execute.assert_called_once_with("create_minecraft_modpack", spec=spec)
+            client.create_server("project_zomboid", spec)
+            execute.assert_called_with("create_game", game="project_zomboid", spec=spec)
+            with self.assertRaises(ValueError):
+                client.create_server("host_inventory", spec)
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "pack.zip"
+                path.write_bytes(b"abcdefgh")
+                execute.reset_mock()
+                execute.side_effect = [
+                    {"upload_id":"opaque", "purpose":"client_pack", "max_chunk_bytes":5},
+                    {"bytes_written":5}, {"bytes_written":8}, {"path":"pack-ref"},
+                ]
+                self.assertEqual(client.upload_creation_file(path), "pack-ref")
+                self.assertEqual(execute.call_args_list[2].kwargs["offset"], 5)
+                self.assertEqual(execute.call_args_list[3].args, ("finish_file_upload",))
+                execute.side_effect = [
+                    {"upload_id":"opaque", "purpose":"client_pack", "max_chunk_bytes":5},
+                    {"bytes_written":9}, {},
+                ]
+                with self.assertRaises(HelixError):
+                    client.upload_creation_file(path)
+                execute.assert_called_with("abort_file_upload", upload_id="opaque", purpose="client_pack")
+
     def test_every_server_route_and_method_has_a_contract_entry(self):
         root = Path(__file__).resolve().parents[2]
         source = (root / "crates/helix-api/src/lib.rs").read_text(encoding="utf-8")

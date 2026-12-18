@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc};
 
 const PERMISSIONS: &[&str] = &[
+    "create",
+    "benchmark",
     "view",
     "logs",
     "files.read",
@@ -32,12 +34,14 @@ const PERMISSIONS: &[&str] = &[
     ALL,
 ];
 
-/// Grants every server permission, including ones added in later Helix releases.
-/// It still only reaches the servers listed on the token, never host controls.
+/// Provisioning and simulated load always require separate opt-ins.
+/// Existing full-access tokens retain their original scope.
 const ALL: &str = "all";
 
 fn grants(permissions: &[String], permission: &str) -> bool {
-    permissions.iter().any(|p| p == permission || p == ALL)
+    permissions
+        .iter()
+        .any(|p| p == permission || (p == ALL && !matches!(permission, "create" | "benchmark")))
 }
 
 /// Capabilities the creator must already hold before handing a permission to a token.
@@ -85,7 +89,8 @@ fn now() -> i64 {
 }
 
 fn metadata(t: ApiTokenRecord) -> Value {
-    json!({"id":t.id,"name":t.name,"servers":t.servers,"permissions":t.permissions,"created_at":t.created_at,"expires_at":public_expiry(t.expires_at),"revoked_at":t.revoked_at,"last_used_at":t.last_used_at,"authorized":t.authorized,"viewable":t.viewable && t.revoked_at.is_none()})
+    let viewable = t.viewable && t.authorized && t.revoked_at.is_none() && t.expires_at > now();
+    json!({"id":t.id,"name":t.name,"servers":t.servers,"permissions":t.permissions,"created_at":t.created_at,"expires_at":public_expiry(t.expires_at),"revoked_at":t.revoked_at,"last_used_at":t.last_used_at,"authorized":t.authorized,"viewable":viewable})
 }
 
 /// Stores an encrypted copy of a freshly issued token. Failure only means it is shown once.
@@ -151,8 +156,9 @@ async fn create(
     if body.name.trim().is_empty()
         || body.name.len() > 80
         || body.name.chars().any(char::is_control)
-        || body.servers.is_empty()
+        || (body.servers.is_empty() && !grants(&body.permissions, "create"))
         || body.servers.len() > 64
+        || (body.servers.len() == 64 && grants(&body.permissions, "create"))
         || body.permissions.is_empty()
         || body.permissions.len() > PERMISSIONS.len()
         || matches!(body.expires_in_days, TokenExpiry::Days(days) if !(1..=MAX_API_TOKEN_EXPIRY_DAYS).contains(&i64::from(days)))
@@ -242,12 +248,9 @@ async fn rotate(
     let owner_id = owner.user_id.clone();
     let lookup_id = id.clone();
     let permissions = auth::run_blocking_state(&state.blocking_tasks, move || {
-        db.state().list_api_tokens(&owner_id).map(|tokens| {
-            tokens
-                .into_iter()
-                .find(|entry| entry.id == lookup_id)
-                .map(|entry| entry.permissions)
-        })
+        db.state()
+            .active_owned_api_token(&owner_id, &lookup_id, now())
+            .map(|entry| entry.map(|t| t.permissions))
     })
     .await?
     .ok_or(ApiError::NotFound)?;
@@ -297,11 +300,10 @@ async fn reveal(
     let db = Arc::clone(&state.databases);
     let token = auth::run_blocking_state(&state.blocking_tasks, move || {
         let state = db.state();
-        let owned = state
-            .list_api_tokens(&owner.user_id)?
-            .into_iter()
-            .any(|entry| entry.id == id && entry.revoked_at.is_none());
-        if !owned {
+        if state
+            .active_owned_api_token(&owner.user_id, &id, now())?
+            .is_none()
+        {
             return Ok(None);
         }
         let Some(secret_id) = state.api_token_secret_id(&id)? else {
@@ -310,6 +312,13 @@ async fn reveal(
         let Ok(token) = vault.reveal(state, &secret_id) else {
             return Ok(None);
         };
+        let Ok(stored) = OpaqueToken::from_encoded(&token) else {
+            return Ok(None);
+        };
+        let verifier = stored.verification_hash(TokenDomain::ServerApi);
+        if !state.api_token_is_current(&id, verifier.as_bytes(), now())? {
+            return Ok(None);
+        }
         state.audit_api_token_revealed(&owner.user_id, &id, now())?;
         Ok(Some(token))
     })
@@ -369,7 +378,10 @@ fn scope(request: &BrokerRequest) -> Option<(&str, &'static str)> {
                 _ => "update",
             },
         ),
-        ServerCapabilities { instance_id } | ServerDetail { instance_id } => (instance_id, "view"),
+        ServerCapabilities { instance_id }
+        | ServerDetail { instance_id }
+        | ServerTickMetrics { instance_id } => (instance_id, "view"),
+        ServerPlayerLoad { instance_id, .. } => (instance_id, "benchmark"),
         ServerLogs { instance_id, .. }
         | ServerLogHistory { instance_id, .. }
         | PlayerAnalytics { instance_id, .. } => (instance_id, "logs"),
@@ -436,10 +448,143 @@ fn scope(request: &BrokerRequest) -> Option<(&str, &'static str)> {
     })
 }
 
+// Pending creation jobs have no server ID. The marker is outside the server
+// identifier alphabet, so it cannot be granted through the token editor.
+const CREATING: &str = "@create";
+
+fn owns_job(token: &ApiTokenRecord, server: &str) -> bool {
+    if matches!(server, CREATING | "@failed") {
+        grants(&token.permissions, "create")
+    } else {
+        token.servers.iter().any(|s| s == server)
+    }
+}
+
+fn owned_upload(id: &str, owner: &str, suffix: &str) -> bool {
+    id.strip_suffix(suffix)
+        .and_then(|s| s.split_once('.'))
+        .is_some_and(|(prefix, value)| {
+            prefix == owner && uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value)
+        })
+}
+
+// Only these typed broker requests may run without an existing server ID.
+// Never accept a filesystem source, a Storage destination or a user-selected
+// upload owner. A token can only supply artifacts it uploaded itself.
+fn creation_request(
+    request: &mut BrokerRequest,
+    token: &ApiTokenRecord,
+) -> Option<(&'static str, bool)> {
+    use helix_privd::{
+        BrokerRequest::*, FileUploadPurpose, FileUploadTarget, ServerNetworkExposure,
+    };
+    let mut temporary = false;
+    let exposure = match request {
+        CreateMinecraft { spec } => {
+            if spec
+                .custom_jar
+                .as_ref()
+                .is_some_and(|jar| !owned_upload(&jar.source_path, &token.id, ".jar"))
+            {
+                return None;
+            }
+            temporary = spec.benchmark_minutes.is_some();
+            spec.network_exposure
+        }
+        CreateMinecraftModpack { spec } => {
+            if spec
+                .client_import
+                .as_ref()
+                .is_some_and(|pack| !owned_upload(&pack.source_path, &token.id, ".zip"))
+            {
+                return None;
+            }
+            temporary = spec.benchmark_minutes.is_some();
+            spec.network_exposure
+        }
+        CreateVRising { spec } => spec.network_exposure,
+        CreateValheim { spec } => spec.network_exposure,
+        CreateTerraria { spec } => spec.network_exposure,
+        CreatePalworld { spec } => spec.network_exposure,
+        CreateGame { game, spec } if game.uses_shared_spec() => spec.network_exposure,
+        ListMinecraftVersions { .. }
+        | MinecraftModpackProject { .. }
+        | MinecraftModpackSearch { .. } => return Some(("@catalog", true)),
+        BeginFileUpload { target, .. } => {
+            match target {
+                FileUploadTarget::ClientPack { owner } => owner.clone_from(&token.id),
+                FileUploadTarget::CustomJar => {
+                    *target = FileUploadTarget::TokenJar {
+                        owner: token.id.clone(),
+                    }
+                }
+                _ => return None,
+            }
+            return Some(("@upload", true));
+        }
+        WriteFileUploadChunk {
+            upload_id, purpose, ..
+        }
+        | FinishFileUpload { upload_id, purpose }
+        | AbortFileUpload { upload_id, purpose }
+            if *purpose != FileUploadPurpose::Storage && owned_upload(upload_id, &token.id, "") =>
+        {
+            return Some(("@upload", true));
+        }
+        _ => return None,
+    };
+    Some((
+        CREATING,
+        token.servers.len() < 64
+            && (!temporary || grants(&token.permissions, "benchmark"))
+            && (exposure != ServerNetworkExposure::Public || grants(&token.permissions, "network")),
+    ))
+}
+
+async fn attach_creation(
+    state: &ApiState,
+    token: &ApiTokenRecord,
+    job_id: &str,
+    status: &Value,
+) -> Result<(), ApiError> {
+    if status["id"].as_str() != Some(job_id) {
+        return Ok(());
+    }
+    if status["status"] == "failed" {
+        let db = Arc::clone(&state.databases);
+        let id = token.id.clone();
+        let job = job_id.to_owned();
+        return auth::run_blocking_state(&state.blocking_tasks, move || {
+            db.state().mark_api_token_creation_failed(&id, &job)
+        })
+        .await;
+    }
+    if status["status"] != "complete"
+        || !status["kind"]
+            .as_str()
+            .is_some_and(|kind| kind.ends_with("_create"))
+    {
+        return Ok(());
+    }
+    let Some(server) = status["result"]["instance_id"].as_str() else {
+        return Ok(());
+    };
+    let db = Arc::clone(&state.databases);
+    let token_id = token.id.clone();
+    let job = job_id.to_owned();
+    let server = server.to_owned();
+    auth::run_blocking_state(&state.blocking_tasks, move || {
+        db.state()
+            .attach_created_server(&token_id, &job, &server, now())
+    })
+    .await?;
+    Ok(())
+}
+
 async fn authenticate_token(
     state: &ApiState,
     headers: &HeaderMap,
-) -> Result<ApiTokenRecord, ApiError> {
+) -> Result<(ApiTokenRecord, [u8; 32]), ApiError> {
     let verifier = *bearer(headers)?
         .verification_hash(TokenDomain::ServerApi)
         .as_bytes();
@@ -452,11 +597,11 @@ async fn authenticate_token(
     if !state.attempt_limiter.allow_api_token(&token.id) {
         return Err(ApiError::TokenRateLimited);
     }
-    Ok(token)
+    Ok((token, verifier))
 }
 
 async fn jobs(State(state): State<ApiState>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let token = authenticate_token(&state, &headers).await?;
+    let (token, _) = authenticate_token(&state, &headers).await?;
     let db = Arc::clone(&state.databases);
     let jobs = auth::run_blocking_state(&state.blocking_tasks, move || {
         db.state().api_token_jobs(&token.id)
@@ -465,6 +610,20 @@ async fn jobs(State(state): State<ApiState>, headers: HeaderMap) -> Result<Respo
     Ok(response(
         json!({"jobs":jobs.into_iter().map(|(id,server)| json!({"job_id":id,"server_id":server})).collect::<Vec<_>>()}),
     ))
+}
+
+async fn token_job_server(
+    state: &ApiState,
+    token: &ApiTokenRecord,
+    job_id: &str,
+) -> Result<Option<String>, ApiError> {
+    let db = Arc::clone(&state.databases);
+    let id = token.id.clone();
+    let job = job_id.to_owned();
+    auth::run_blocking_state(&state.blocking_tasks, move || {
+        db.state().api_token_job_server(&id, &job)
+    })
+    .await
 }
 
 /// The longest a `job_wait` call holds the request; it must stay inside the
@@ -485,18 +644,11 @@ async fn job_wait(
     Path(job_id): Path<String>,
     Query(query): Query<JobWaitQuery>,
 ) -> Result<Response, ApiError> {
-    let token = authenticate_token(&state, &headers).await?;
-    let db = Arc::clone(&state.databases);
-    let id = token.id.clone();
-    let owned = auth::run_blocking_state(&state.blocking_tasks, move || {
-        db.state().api_token_jobs(&id)
-    })
-    .await?
-    .into_iter()
-    .any(|(id, server)| id == job_id && token.servers.contains(&server));
-    if !owned {
-        return Err(ApiError::AuthorizationDenied);
-    }
+    let (token, verifier) = authenticate_token(&state, &headers).await?;
+    let server = token_job_server(&state, &token, &job_id)
+        .await?
+        .filter(|server| owns_job(&token, server))
+        .ok_or(ApiError::AuthorizationDenied)?;
     let wait = query
         .timeout_seconds
         .unwrap_or(MAX_JOB_WAIT_SECONDS)
@@ -515,6 +667,18 @@ async fn job_wait(
             Some("complete" | "failed")
         );
         if finished || tokio::time::Instant::now() >= deadline {
+            let db = Arc::clone(&state.databases);
+            let id = token.id.clone();
+            let current = auth::run_blocking_state(&state.blocking_tasks, move || {
+                db.state().api_token_is_current(&id, &verifier, now())
+            })
+            .await?;
+            if !current {
+                return Err(ApiError::AuthenticationRequired);
+            }
+            if server == CREATING {
+                attach_creation(&state, &token, &job_id, &status).await?;
+            }
             status["finished"] = json!(finished);
             return Ok(response(status));
         }
@@ -530,8 +694,8 @@ async fn execute(
     let permit = Arc::clone(&state.server_token_workers)
         .try_acquire_owned()
         .map_err(|_| ApiError::ApplicationCapacityExhausted)?;
-    let token = authenticate_token(&state, &headers).await?;
-    let Json(request) = body.map_err(auth::map_json_rejection)?;
+    let (token, verifier) = authenticate_token(&state, &headers).await?;
+    let Json(mut request) = body.map_err(auth::map_json_rejection)?;
     if let Some((source, target, target_permission)) = transfer_servers(&request) {
         // A transfer touches two servers: the token must list both, read the source,
         // and write the target.
@@ -560,24 +724,17 @@ async fn execute(
         return tokio::spawn(async move {
             let _guard = guard;
             let _permit = permit;
-            complete_request(state, token, request, target).await
+            complete_request(state, token, verifier, request, target).await
         })
         .await
         .map_err(|_| ApiError::ServiceUnavailable)?;
     }
     let owned_job_server;
-    let (server, permission) = if let BrokerRequest::JobStatus { job_id } = &request {
-        let db = Arc::clone(&state.databases);
-        let id = token.id.clone();
-        let jobs = auth::run_blocking_state(&state.blocking_tasks, move || {
-            db.state().api_token_jobs(&id)
-        })
-        .await?;
-        let owned = jobs
-            .into_iter()
-            .find(|(id, _)| id == job_id)
-            .map(|(_, s)| s);
-        owned_job_server = match owned {
+    let creation = creation_request(&mut request, &token);
+    let (server, permission) = if let Some((target, _)) = creation {
+        (target, "create")
+    } else if let BrokerRequest::JobStatus { job_id } = &request {
+        owned_job_server = match token_job_server(&state, &token, job_id).await? {
             Some(server) => server,
             None => return denied_operation(&state, token).await,
         };
@@ -588,16 +745,37 @@ async fn execute(
             None => return denied_operation(&state, token).await,
         }
     };
-    if server.is_empty()
-        || server.len() > 128
-        || !server
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
-    {
-        return denied_operation(&state, token).await;
-    }
-    let allowed = token.servers.iter().any(|s| s == server)
-        && (permission == "jobs" || grants(&token.permissions, permission));
+    // Serialize the short capacity check through job registration. Release
+    // before installation runs, preserving unrelated uploads and job polling.
+    let mut dispatch = None;
+    let allowed = if let Some((target, safe)) = creation {
+        if !safe || !grants(&token.permissions, "create") {
+            false
+        } else if target == CREATING {
+            dispatch = Some(Arc::clone(&state.token_create_dispatch).lock_owned().await);
+            let db = Arc::clone(&state.databases);
+            let id = token.id.clone();
+            auth::run_blocking_state(&state.blocking_tasks, move || {
+                Ok(db.state().api_token_is_current(&id, &verifier, now())?
+                    && db.state().api_token_creation_available(&id, now())?)
+            })
+            .await?
+        } else {
+            true
+        }
+    } else if permission == "jobs" {
+        owns_job(&token, server)
+    } else {
+        if server.is_empty()
+            || server.len() > 128
+            || !server
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        {
+            return denied_operation(&state, token).await;
+        }
+        token.servers.iter().any(|s| s == server) && grants(&token.permissions, permission)
+    };
     let db = Arc::clone(&state.databases);
     let audit_token = token.clone();
     let audit_server = server.to_owned();
@@ -620,7 +798,8 @@ async fn execute(
     tokio::spawn(async move {
         let _guard = guard;
         let _permit = permit;
-        complete_request(state, token, request, server).await
+        let _dispatch = dispatch;
+        complete_request(state, token, verifier, request, server).await
     })
     .await
     .map_err(|_| ApiError::ServiceUnavailable)?
@@ -639,28 +818,60 @@ async fn denied_operation(state: &ApiState, token: ApiTokenRecord) -> Result<Res
 async fn complete_request(
     state: ApiState,
     token: ApiTokenRecord,
+    verifier: [u8; 32],
     request: BrokerRequest,
     server: String,
 ) -> Result<Response, ApiError> {
+    let polling = match &request {
+        BrokerRequest::JobStatus { job_id } => Some(job_id.clone()),
+        _ => None,
+    };
+    let creating = server == CREATING;
+    let request = if creating && polling.is_none() {
+        // Only the dashboard can supply the receipt retention set. The
+        // creation dispatch lock remains held until registration completes.
+        let db = Arc::clone(&state.databases);
+        let pending = auth::run_blocking_state(&state.blocking_tasks, move || {
+            db.state().unclaimed_creation_jobs()
+        })
+        .await?;
+        BrokerRequest::TokenCreate {
+            request: serde_json::to_value(request).map_err(|_| ApiError::ServiceUnavailable)?,
+            pending,
+        }
+    } else {
+        request
+    };
     let result = broker_value(&state, request).await;
     let db = Arc::clone(&state.databases);
     let audit_token = token.clone();
-    let audit_server = server.clone();
+    let accepted_job = match (&result, &polling) {
+        (Ok(value), None) => value
+            .get("job_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        _ => None,
+    };
     let outcome = if result.is_ok() { "success" } else { "error" };
-    auth::run_blocking_state(&state.blocking_tasks, move || {
+    let current = auth::run_blocking_state(&state.blocking_tasks, move || {
         db.state()
-            .audit_api_token(&audit_token, "result", &audit_server, outcome, now())
+            .audit_api_token(&audit_token, "result", &server, outcome, now())?;
+        // Keep accepted jobs recoverable by a rotated credential, even when
+        // the original bearer is no longer allowed to see their results.
+        if let Some(job) = accepted_job {
+            db.state()
+                .track_api_token_job(&audit_token.id, &job, &server, now())?;
+        }
+        db.state()
+            .api_token_is_current(&audit_token.id, &verifier, now())
     })
     .await?;
+    if !current {
+        return Err(ApiError::AuthenticationRequired);
+    }
     let value = result?;
-    if let Some(job) = value.get("job_id").and_then(Value::as_str) {
-        let db = Arc::clone(&state.databases);
-        let job = job.to_owned();
-        auth::run_blocking_state(&state.blocking_tasks, move || {
-            db.state()
-                .track_api_token_job(&token.id, &job, &server, now())
-        })
-        .await?;
+    if let Some(job_id) = polling.filter(|_| creating) {
+        attach_creation(&state, &token, &job_id, &value).await?;
     }
     Ok(response(value))
 }
@@ -674,6 +885,10 @@ mod tests {
         for request in [
             BrokerRequest::HostInventory {},
             BrokerRequest::ListServers {},
+            BrokerRequest::TokenCreate {
+                request: json!({"operation":"list_servers"}),
+                pending: vec![],
+            },
             BrokerRequest::CheckHelixUpdate {},
             BrokerRequest::JobStatus {
                 job_id: "other-job".into(),
@@ -682,6 +897,112 @@ mod tests {
             assert!(scope(&request).is_none());
         }
     }
+    fn provisioning_token() -> ApiTokenRecord {
+        ApiTokenRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            user_id: "owner".into(),
+            name: "test".into(),
+            servers: vec![],
+            permissions: vec!["create".into()],
+            created_at: 0,
+            expires_at: i64::MAX,
+            revoked_at: None,
+            last_used_at: None,
+            authorized: true,
+            viewable: false,
+        }
+    }
+
+    #[test]
+    fn tokens_cannot_supply_a_receipt_retention_set() {
+        let mut request = BrokerRequest::TokenCreate {
+            request: json!({"operation":"create_minecraft"}),
+            pending: Vec::new(),
+        };
+        assert!(creation_request(&mut request, &provisioning_token()).is_none());
+        assert!(scope(&request).is_none());
+    }
+
+    #[test]
+    fn stored_secret_is_only_viewable_for_an_active_token() {
+        let mut token = provisioning_token();
+        assert_eq!(metadata(token.clone())["viewable"], false);
+        token.viewable = true;
+        assert_eq!(metadata(token.clone())["viewable"], true);
+        token.authorized = false;
+        assert_eq!(metadata(token.clone())["viewable"], false);
+        token.authorized = true;
+        token.revoked_at = Some(now());
+        assert_eq!(metadata(token.clone())["viewable"], false);
+        token.revoked_at = None;
+        token.expires_at = now();
+        assert_eq!(metadata(token)["viewable"], false);
+    }
+
+    #[test]
+    fn provisioning_does_not_delegate_paths_other_uploads_or_load_tests() {
+        let mut token = provisioning_token();
+        let id = format!("{}.{}", token.id, uuid::Uuid::new_v4());
+        let mut path = json!({"operation":"create_minecraft","spec":{
+            "name":"demo","software":"custom","version":"1.21.1","memory_mb":1024,"max_players":1,
+            "start_on_boot":false,"eula_accepted":true,"network_exposure":"loopback","online_mode":false,
+            "custom_jar":{"java_version":21,"source_path":"/host/local.jar"}}});
+        let inspect = |v: &Value, t: &ApiTokenRecord| {
+            creation_request(&mut serde_json::from_value(v.clone()).unwrap(), t)
+        };
+        assert_eq!(inspect(&path, &token), None);
+        path["spec"]["custom_jar"]["source_path"] = json!(format!("{id}.jar"));
+        assert_eq!(inspect(&path, &token), Some((CREATING, true)));
+        path["spec"]["benchmark_minutes"] = json!(15);
+        assert_eq!(inspect(&path, &token), Some((CREATING, false)));
+        token.permissions.push("all".into());
+        assert_eq!(inspect(&path, &token), Some((CREATING, false)));
+        token.permissions.push("benchmark".into());
+        assert_eq!(inspect(&path, &token), Some((CREATING, true)));
+        for bad in [
+            format!("{}.{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4()),
+            format!("{id}/../x"),
+            format!("{id}.zip"),
+        ] {
+            assert_eq!(
+                inspect(
+                    &json!({"operation":"finish_file_upload","purpose":"client_pack","upload_id":bad}),
+                    &token
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            inspect(
+                &json!({"operation":"finish_file_upload","purpose":"storage","upload_id":id}),
+                &token
+            ),
+            None
+        );
+        assert_eq!(
+            inspect(
+                &json!({"operation":"finish_file_upload","purpose":"client_pack","upload_id":id}),
+                &token
+            ),
+            Some(("@upload", true))
+        );
+        let mut begin:BrokerRequest=serde_json::from_value(json!({"operation":"begin_file_upload","target":{"kind":"client_pack","owner":"forged"},"name":"test.zip","expected_size":100})).unwrap();
+        assert_eq!(
+            creation_request(&mut begin, &token),
+            Some(("@upload", true))
+        );
+        assert_eq!(
+            serde_json::to_value(&begin).unwrap()["target"]["owner"],
+            token.id
+        );
+        for game in helix_privd::GameKind::SHARED {
+            let managed = json!({"operation":"create_game","game":game,"spec":{"name":"demo","memory_mb":4096,"max_players":2,"start_on_boot":false}});
+            assert_eq!(inspect(&managed, &token), Some((CREATING, true)));
+        }
+        token.servers = vec!["helix:id".into(); 64];
+        assert_eq!(inspect(&path, &token), Some((CREATING, false)));
+    }
+
     #[test]
     fn lifecycle_permissions_are_independent() {
         for (action, permission) in [
@@ -701,7 +1022,11 @@ mod tests {
     fn all_covers_every_server_permission_but_nothing_on_the_host() {
         let all = vec![ALL.to_owned()];
         for permission in PERMISSIONS {
-            assert!(grants(&all, permission), "{permission}");
+            assert_eq!(
+                grants(&all, permission),
+                !matches!(*permission, "create" | "benchmark"),
+                "{permission}"
+            );
         }
         assert!(grants(&all, "a-permission-added-later"));
         assert!(!grants(&["view".to_owned()], "files.write"));

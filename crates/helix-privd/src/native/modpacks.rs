@@ -3,7 +3,7 @@ use super::{
     MANIFEST_VERSION, MAX_METADATA_BYTES, MAX_MODPACK_LOCK_BYTES, MAX_SERVER_JAR_BYTES,
     MODPACK_LOCK_FILE, ManagedModpackFile, MinecraftCreateSpec, MinecraftModpackCreateSpec,
     MinecraftSoftware, ModpackLock, NativeManager, allocate_rcon_port, allocate_run_uid,
-    backup_extract_argument, file_sha256, instance_name,
+    backup_extract_argument, compatibility, file_sha256, instance_name,
     marketplace::{curseforge_icon_proxy_url, modrinth_icon_proxy_url},
     now_unix_ms, require_https_host, run_program, server_properties, sync_directory,
     validate_create_spec, watch_output, write_manifest, write_new_file,
@@ -64,7 +64,7 @@ struct ModpackUpdateCandidate {
 struct PreparedModpackUpdate {
     manifest: InstanceManifest,
     lock: ModpackLock,
-    excluded_client_only_files: Vec<String>,
+    scan: compatibility::Scan,
 }
 
 struct UpdateWorkspace<'a> {
@@ -360,12 +360,17 @@ impl NativeManager {
     where
         F: Fn(&str, u8) + Sync,
     {
-        if matches!(request.provider, helix_privd::ModpackProvider::Curseforge) {
-            return self.create_curseforge_modpack(request, progress);
+        if request.client_import.is_some()
+            || matches!(request.provider, helix_privd::ModpackProvider::Curseforge)
+        {
+            return self.create_zip_modpack(request, &progress);
         }
         validate_modrinth_id(&request.project_id, "project")?;
         validate_modrinth_id(&request.version_id, "version")?;
         let base_spec = MinecraftCreateSpec {
+            level_seed: request.level_seed.clone(),
+            benchmark_minutes: request.benchmark_minutes,
+            online_mode: request.online_mode,
             pumpkin_bedrock_port: None,
             name: request.name.clone(),
             software: MinecraftSoftware::Fabric,
@@ -529,6 +534,14 @@ impl NativeManager {
                 verify_download(&output, file)?;
             }
 
+            let scan = check_staged_mods(
+                &staging_path,
+                plan.loader,
+                &plan.minecraft_version,
+                deadline,
+                &progress,
+                56,
+            )?;
             progress("Pinning the exact Minecraft server runtime", 58);
             let jar_path = staging_path.join("server.jar");
             let artifact_sha256 = self.download_artifact(&artifact, &jar_path)?;
@@ -575,6 +588,11 @@ impl NativeManager {
             let lock = build_modpack_lock(&data_path, &installed_modpack)?;
             write_modpack_lock(&data_path, &lock)?;
             let manifest = InstanceManifest {
+                benchmark_expires_at_unix_ms: super::benchmark::pending_expiry(
+                    request.benchmark_minutes,
+                ),
+                loopback_only: request.network_exposure
+                    == helix_privd::ServerNetworkExposure::Loopback,
                 schema_version: MANIFEST_VERSION,
                 id: id.clone(),
                 name: request.name.trim().to_owned(),
@@ -624,12 +642,15 @@ impl NativeManager {
             progress("Minecraft responded · applying the restart policy", 97);
             self.finalize_container_restart_policy(&manifest)?;
             self.ensure_console_archiver(&manifest)?;
+            let expiry = self.arm_benchmark(&manifest, request.benchmark_minutes)?;
             progress("Online", 100);
             Ok(json!({
                 "schema_version": 1,
                 "instance_id": format!("helix:{id}"),
                 "instance_name": instance_name,
                 "game_port": game_port,
+                "loopback_only": manifest.loopback_only,
+                "benchmark_expires_at_unix_ms": expiry,
                 "port_allocated_automatically": allocated_automatically,
                 "manager": "helix",
                 "execution_backend": "docker",
@@ -646,9 +667,12 @@ impl NativeManager {
                     "loader_version": plan.fabric_loader_version,
                     "fabric_loader_version": plan.fabric_loader_version,
                     "provider": "modrinth",
-                    "installed_server_files": plan.files.len(),
+                    "installed_server_files": plan.files.len().saturating_sub(scan.excluded.len()),
                     "excluded_server_optional_files": plan.skipped_optional_files,
-                    "excluded_client_only_files": plan.skipped_client_only_files,
+                    "excluded_client_only_files": plan.skipped_client_only_files + scan.excluded.len(),
+                    "client_only_paths": scan.excluded,
+                    "compatibility_warnings": scan.warnings,
+                    "scanned_mods": scan.scanned,
                     "server_safe_subset": true,
                     "full_pack_parity": false,
                 },
@@ -674,24 +698,44 @@ impl NativeManager {
         }
     }
 
-    fn create_curseforge_modpack<F>(
+    fn create_zip_modpack(
         &self,
         request: &MinecraftModpackCreateSpec,
-        progress: F,
-    ) -> Result<Value, String>
-    where
-        F: Fn(&str, u8) + Sync,
-    {
+        progress: &JobProgress<'_>,
+    ) -> Result<Value, String> {
+        validate_zip_source(request)?;
+        let _operation = self.begin_creation_operation()?;
+        let deadline = Instant::now() + INSTALL_DEADLINE;
+        let mut retry = None;
+        let first = self.create_zip_attempt(request, deadline, &mut retry, progress);
+        if retry.is_none() || first.is_ok() {
+            return first;
+        }
+        // The old container, files and manifest are gone. Re-extract the broker's
+        // original ZIP, never use files the failed client pack could have changed.
+        self.create_zip_attempt(request, deadline, &mut retry, &|stage, percent| {
+            progress(
+                &format!("Client compatibility retry · {stage}"),
+                94 + percent / 20,
+            );
+        })
+        .inspect(|_| progress("Online", 100))
+    }
+
+    fn create_zip_attempt(
+        &self,
+        request: &MinecraftModpackCreateSpec,
+        deadline: Instant,
+        retry: &mut Option<FailedImport>,
+        progress: &JobProgress<'_>,
+    ) -> Result<Value, String> {
         let project_id = request.project_id.trim();
         let file_id = request.version_id.trim();
-        if !project_id.bytes().all(|byte| byte.is_ascii_digit())
-            || !file_id.bytes().all(|byte| byte.is_ascii_digit())
-            || project_id.is_empty()
-            || file_id.is_empty()
-        {
-            return Err("CurseForge installs need the numeric project and file ids".to_owned());
-        }
+        let local = request.client_import.as_ref();
         let base_spec = MinecraftCreateSpec {
+            level_seed: request.level_seed.clone(),
+            benchmark_minutes: request.benchmark_minutes,
+            online_mode: request.online_mode,
             pumpkin_bedrock_port: None,
             name: request.name.clone(),
             software: MinecraftSoftware::Fabric,
@@ -706,8 +750,6 @@ impl NativeManager {
             custom_jar: None,
         };
         validate_create_spec(&base_spec)?;
-        let _operation = self.begin_creation_operation()?;
-        let deadline = Instant::now() + INSTALL_DEADLINE;
         progress("Checking ports, names, and storage", 4);
         let manifests = self.load_manifests()?;
         if manifests
@@ -733,159 +775,86 @@ impl NativeManager {
         let staging_path = self
             .instance_root
             .join(format!(".helix-modpack-staging-{id}"));
-        let archive_path = staging_path.join(".helix-source.zip");
+        let mut failed = None;
         let mut activated = false;
 
         let result = (|| -> Result<Value, String> {
             ensure_before(deadline)?;
-            progress("Resolving the CurseForge file", 8);
-            let icon_url = self.curseforge_pack_icon(project_id);
-            let file = self.curseforge_v1(&format!("mods/{project_id}/files/{file_id}"))?;
-            let file = file.get("data").cloned().unwrap_or(file);
-            let resolved_project_id = file
-                .get("modId")
-                .and_then(Value::as_u64)
-                .map(|value| value.to_string())
-                .ok_or_else(|| "CurseForge returned a pack file without a project id".to_owned())?;
-            if resolved_project_id != project_id
-                || file.get("id").and_then(json_u64) != file_id.parse::<u64>().ok()
-            {
-                return Err("CurseForge returned a pack file from a different project".to_owned());
-            }
-            if file.get("isAvailable").and_then(Value::as_bool) == Some(false) {
-                return Err("the selected CurseForge pack file is no longer available".to_owned());
-            }
-            let file_name = required_curseforge_text(&file, "fileName", 256)?;
-            if !file_name.to_ascii_lowercase().ends_with(".zip")
-                || file_name.contains(['/', '\\', ':'])
-                || Path::new(&file_name)
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    != Some(file_name.as_str())
-            {
-                return Err("the selected CurseForge pack filename is unsafe".to_owned());
-            }
-            let file_size = file.get("fileLength").and_then(json_u64).unwrap_or(0);
-            if file_size == 0 || file_size > MAX_SERVER_JAR_BYTES {
-                return Err("the CurseForge file size is outside Helix safety limits".to_owned());
-            }
-            progress("Resolving the publisher's CurseForge server pack", 11);
-            let server_pack = self.resolve_curseforge_server_pack(project_id, &file)?;
             fs::create_dir(&staging_path).map_err(|_| {
                 "could not create the isolated modpack staging directory".to_owned()
             })?;
             fs::set_permissions(&staging_path, fs::Permissions::from_mode(0o700))
                 .map_err(|_| "could not protect the modpack staging directory".to_owned())?;
-            let compressed_install_bytes = server_pack
-                .2
-                .saturating_add(file_size)
-                .saturating_add(MAX_SERVER_JAR_BYTES)
-                .saturating_add(DISK_HEADROOM_BYTES);
-            ensure_disk_space(&self.instance_root, compressed_install_bytes)?;
-            let url = self.resolve_curseforge_download_url(project_id, &file)?;
-            require_forgecdn_host(&url)?;
-            download_with_progress(
-                &archive_path,
-                file_size,
-                "Downloading the CurseForge pack",
-                (16, 22),
-                &progress,
-                || {
-                    self.curl_no_redirect(
-                        &url,
-                        &archive_path,
-                        MAX_SERVER_JAR_BYTES,
-                        remaining_download_seconds(deadline)?,
-                    )
-                },
-            )?;
-            progress("Verifying the CurseForge archive", 23);
-            self.verify_curseforge_download(&archive_path, &file, file_size, "pack archive")?;
-            progress("Reading the CurseForge manifest", 24);
-            let pack = read_curseforge_manifest(&archive_path)?;
-            let (
+            let mut reviewed_scan = None;
+            let mut quarantined = Vec::new();
+            let PreparedZip {
+                pack,
+                tracked,
+                file_name,
                 installed_server_files,
-                excluded_client_only_files,
-                excluded_non_jar_files,
                 excluded_launch_files,
-                server_pack_used,
                 server_pack_filename,
-            ) = {
-                let (server_pack_meta, server_pack_name, server_pack_size) = server_pack;
-                let server_pack_path = staging_path.join(".helix-server-pack.zip");
-                let server_pack_url =
-                    self.resolve_curseforge_download_url(project_id, &server_pack_meta)?;
-                require_forgecdn_host(&server_pack_url)?;
-                download_with_progress(
-                    &server_pack_path,
-                    server_pack_size,
-                    "Downloading the CurseForge server pack",
-                    (28, 40),
-                    &progress,
-                    || {
-                        self.curl_no_redirect(
-                            &server_pack_url,
-                            &server_pack_path,
-                            MAX_CURSEFORGE_SERVER_PACK_BYTES,
-                            remaining_download_seconds(deadline)?,
-                        )
+            } = if let Some(import) = local {
+                progress("Reading mods and configuration from the uploaded ZIP", 12);
+                let review = self.prepare_import(
+                    &helix_privd::ClientPackReview {
+                        source_path: import.source_path.clone(),
+                        instance_id: None,
+                        loader: import.loader.clone(),
+                        loader_version: import.loader_version.clone(),
+                        minecraft_version: import.minecraft_version.clone(),
                     },
-                )?;
-                progress("Verifying the publisher’s server pack", 41);
-                self.verify_curseforge_download(
-                    &server_pack_path,
-                    &server_pack_meta,
-                    server_pack_size,
-                    "server pack archive",
-                )?;
-                progress("Validating and extracting the CurseForge server pack", 43);
-                let extraction =
-                    inspect_curseforge_server_pack(&server_pack_path, &staging_path, deadline)?;
-                ensure_disk_space(
-                    &self.instance_root,
-                    extraction
-                        .unpacked_bytes
-                        .saturating_add(MAX_SERVER_JAR_BYTES)
-                        .saturating_add(DISK_HEADROOM_BYTES),
-                )?;
-                extract_curseforge_server_pack(
-                    &server_pack_path,
                     &staging_path,
-                    &extraction,
-                    deadline,
+                    None,
                 )?;
-                let excluded = exclude_client_mods(&staging_path, &extraction, deadline)?;
-                fs::remove_file(&server_pack_path).map_err(|_| {
-                    "could not remove the verified CurseForge server-pack archive".to_owned()
-                })?;
-                (
-                    extraction.mod_jar_count - excluded.len(),
-                    excluded,
-                    0,
-                    extraction.skipped_helix_owned_files,
-                    true,
-                    Some(server_pack_name),
-                )
+                review.confirm(import.review_id.as_deref())?;
+                let count = review.install.len() + review.disabled.len();
+                quarantined = review.quarantined;
+                reviewed_scan = Some(compatibility::Scan {
+                    scanned: review.scanned,
+                    excluded: review.disabled,
+                    warnings: review.warnings,
+                });
+                PreparedZip {
+                    pack: CurseforgePack {
+                        name: request.name.trim().to_owned(),
+                        version: import.minecraft_version.clone(),
+                        minecraft_version: import.minecraft_version.clone(),
+                        loader: import.loader.clone(),
+                        loader_version: import.loader_version.clone(),
+                    },
+                    tracked: None,
+                    file_name: "client-pack.zip".to_owned(),
+                    installed_server_files: count,
+                    excluded_launch_files: 0,
+                    server_pack_filename: None,
+                }
+            } else {
+                self.prepare_publisher_zip(project_id, file_id, &staging_path, deadline, progress)?
             };
-            let artifact = match pack.loader.as_str() {
-                "fabric" => {
-                    self.resolve_pinned_fabric(&pack.minecraft_version, &pack.loader_version)?
+            let scan = if let Some(mut scan) = reviewed_scan {
+                if let Some(failure) = retry.as_ref() {
+                    isolate_failed_mod(&staging_path, &mut scan, failure)?;
                 }
-                "quilt" => {
-                    self.resolve_pinned_quilt(&pack.minecraft_version, &pack.loader_version)?
-                }
-                "forge" => {
-                    self.resolve_pinned_forge(&pack.minecraft_version, &pack.loader_version)?
-                }
-                "neoforge" => {
-                    self.resolve_pinned_neoforge(&pack.minecraft_version, &pack.loader_version)?
-                }
-                other => {
-                    return Err(format!(
-                        "this CurseForge pack uses {other}, which Helix cannot install yet"
-                    ));
-                }
+                scan
+            } else {
+                check_staged_mods(
+                    &staging_path,
+                    &pack.loader,
+                    &pack.minecraft_version,
+                    deadline,
+                    progress,
+                    52,
+                )?
             };
+            if local.is_some() && scan.scanned == 0 {
+                return Err("The uploaded pack contains no active mod JARs".to_owned());
+            }
+            let artifact = self.resolve_modpack_loader(
+                &pack.minecraft_version,
+                &pack.loader,
+                &pack.loader_version,
+            )?;
             progress("Pinning the Minecraft server runtime", 58);
             let jar_path = staging_path.join("server.jar");
             let artifact_sha256 = self.download_artifact(&artifact, &jar_path)?;
@@ -902,39 +871,27 @@ impl NativeManager {
                 server_properties(&server_spec, game_port, rcon_port, &rcon_password).as_bytes(),
                 0o640,
             )?;
-            let _ = fs::remove_file(&archive_path);
-            progress("Committing the complete server atomically", 68);
-            fs::rename(&staging_path, &data_path)
-                .map_err(|_| "could not atomically activate the staged modpack".to_owned())?;
-            activated = true;
             let runtime_image = self.resolve_runtime_image(artifact.java_version)?;
             let unix_args = if artifact.install_server {
                 progress("Running the official loader installer", 72);
-                self.run_loader_installer(&artifact, &data_path, run_uid, &runtime_image)?
+                if local.is_some() {
+                    self.install_import_loader(&artifact, &staging_path, run_uid, &runtime_image)?
+                } else {
+                    self.run_loader_installer(&artifact, &staging_path, run_uid, &runtime_image)?
+                }
             } else {
                 None
             };
-            let installed_modpack = InstalledModpack {
-                schema_version: 1,
-                provider: helix_privd::ModpackProvider::Curseforge,
-                icon_url,
-                project_id: project_id.to_owned(),
-                project_title: pack.name.clone(),
-                version_id: file_id.to_owned(),
-                version_name: file
-                    .get("displayName")
-                    .and_then(Value::as_str)
-                    .map(|value| clean_text(value, 256))
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or_else(|| pack.version.clone()),
-                version_number: pack.version.clone(),
-                minecraft_version: pack.minecraft_version.clone(),
-                loader: pack.loader.clone(),
-                loader_version: pack.loader_version.clone(),
-            };
-            let lock = build_modpack_lock(&data_path, &installed_modpack)?;
-            write_modpack_lock(&data_path, &lock)?;
+            if let Some(metadata) = &tracked {
+                let lock = build_modpack_lock(&staging_path, metadata)?;
+                write_modpack_lock(&staging_path, &lock)?;
+            }
             let manifest = InstanceManifest {
+                benchmark_expires_at_unix_ms: super::benchmark::pending_expiry(
+                    request.benchmark_minutes,
+                ),
+                loopback_only: request.network_exposure
+                    == helix_privd::ServerNetworkExposure::Loopback,
                 schema_version: MANIFEST_VERSION,
                 id: id.clone(),
                 name: request.name.trim().to_owned(),
@@ -965,9 +922,27 @@ impl NativeManager {
                 backup_trash_days: None,
                 custom_address: None,
                 custom_jvm_flags: Vec::new(),
-                modpack: Some(installed_modpack),
+                modpack: tracked,
                 extra_ports: Vec::new(),
             };
+            if local.is_some()
+                && let Err((reason, logs)) =
+                    self.trial_client_import(&manifest, &staging_path, deadline, progress)
+            {
+                if retry.is_none()
+                    && let Some(logs) = logs.filter(|s| may_retry_import(s))
+                {
+                    failed = Some(FailedImport {
+                        logs,
+                        reason: reason.clone(),
+                    });
+                }
+                return Err(reason);
+            }
+            progress("Committing the complete server atomically", 75);
+            fs::rename(&staging_path, &data_path)
+                .map_err(|_| "could not atomically activate the staged modpack".to_owned())?;
+            activated = true;
             write_manifest(&manifest_path, &manifest)?;
             self.chown_instance(&data_path, run_uid)?;
             self.protect_instance_artifacts(&data_path, run_uid)?;
@@ -975,20 +950,65 @@ impl NativeManager {
             self.create_validation_container(&manifest, &data_path)?;
             progress("Starting the modpack server", 82);
             self.docker(["start", manifest.container_name.as_str()], 90)?;
-            self.wait_for_minecraft(
+            if let Err(reason) = self.wait_for_minecraft(
                 &manifest,
                 remaining_duration(deadline, Duration::from_secs(20 * 60))?,
-                |elapsed| report_startup(&progress, "Container running", 85, elapsed),
-            )?;
+                |elapsed| report_startup(progress, "Container running", 85, elapsed),
+            ) {
+                if local.is_some()
+                    && retry.is_none()
+                    && let Ok(state) = self.container_startup_state(&container_name)
+                    && !state.running
+                    && !state.restarting
+                    && !state.oom_killed
+                    && state.restart_count == 0
+                    && let Ok(logs) = super::run_program_combined(
+                        &self.docker_binary,
+                        &[
+                            "logs".into(),
+                            "--tail".into(),
+                            "500".into(),
+                            container_name.clone(),
+                        ],
+                        20,
+                    )
+                    && may_retry_import(&logs)
+                {
+                    failed = Some(FailedImport {
+                        logs,
+                        reason: reason.clone(),
+                    });
+                }
+                return Err(reason);
+            }
+            if local.is_some() {
+                progress(
+                    "First connection passed · confirming the imported world stays online",
+                    96,
+                );
+                std::thread::sleep(Duration::from_secs(3));
+                let state = self.container_startup_state(&container_name)?;
+                if !state.running || state.restarting || state.restart_count != 0 {
+                    return Err("the new import exited during its startup check".to_owned());
+                }
+                self.wait_for_minecraft(
+                    &manifest,
+                    remaining_duration(deadline, Duration::from_secs(30))?,
+                    |elapsed| report_startup(progress, "Confirming the new import", 96, elapsed),
+                )?;
+            }
             progress("Minecraft responded · applying the restart policy", 97);
             self.finalize_container_restart_policy(&manifest)?;
             self.ensure_console_archiver(&manifest)?;
+            let expiry = self.arm_benchmark(&manifest, request.benchmark_minutes)?;
             progress("Online", 100);
             Ok(json!({
                 "schema_version": 1,
                 "instance_id": format!("helix:{id}"),
                 "instance_name": instance_name,
                 "game_port": game_port,
+                "loopback_only": manifest.loopback_only,
+                "benchmark_expires_at_unix_ms": expiry,
                 "port_allocated_automatically": allocated_automatically,
                 "manager": "helix",
                 "execution_backend": "docker",
@@ -1001,12 +1021,17 @@ impl NativeManager {
                     "minecraft_version": pack.minecraft_version,
                     "loader": pack.loader,
                     "loader_version": pack.loader_version,
-                    "provider": "curseforge",
-                    "installed_server_files": installed_server_files,
-                    "excluded_client_only_files": excluded_client_only_files,
-                    "excluded_non_jar_files": excluded_non_jar_files,
+                    "provider": if local.is_some() { "local" } else { "curseforge" },
+                    "quarantined_paths": quarantined,
+                    "installed_server_files": installed_server_files.saturating_sub(scan.excluded.len()),
+                    "excluded_client_only_files": scan.excluded.len(),
+                    "client_only_paths": scan.excluded,
+                    "compatibility_warnings": scan.warnings,
+                    "scanned_mods": scan.scanned,
+                    "retried": retry.is_some(),
+                    "excluded_non_jar_files": 0,
                     "excluded_launch_files": excluded_launch_files,
-                    "server_pack_used": server_pack_used,
+                    "server_pack_used": server_pack_filename.is_some(),
                     "server_pack_filename": server_pack_filename,
                     "full_pack_parity": false,
                 }
@@ -1016,18 +1041,175 @@ impl NativeManager {
         match result {
             Ok(value) => Ok(value),
             Err(error) => {
-                progress("Rolling back the incomplete modpack install", 99);
+                if failed.is_some() {
+                    progress(
+                        "Checking a possible client mod failure · discarding the failed trial",
+                        94,
+                    );
+                } else {
+                    progress("Rolling back the incomplete modpack install", 99);
+                }
                 let cleanup = if activated {
                     self.rollback_modpack_creation(&id, &container_name, &data_path, &manifest_path)
                 } else {
                     remove_staging_directory(&self.instance_root, &staging_path)
                 };
                 Err(match cleanup {
-                    Ok(()) => error,
+                    Ok(()) => {
+                        *retry = failed;
+                        error
+                    }
                     Err(cleanup) => format!("{error}; cleanup also failed: {cleanup}"),
                 })
             }
         }
+    }
+
+    fn prepare_publisher_zip(
+        &self,
+        project_id: &str,
+        file_id: &str,
+        staging_path: &Path,
+        deadline: Instant,
+        progress: &JobProgress<'_>,
+    ) -> Result<PreparedZip, String> {
+        let archive_path = staging_path.join(".helix-source.zip");
+        progress("Resolving the CurseForge file", 8);
+        let icon_url = self.curseforge_pack_icon(project_id);
+        let file = self.curseforge_v1(&format!("mods/{project_id}/files/{file_id}"))?;
+        let file = file.get("data").cloned().unwrap_or(file);
+        let resolved_project_id = file
+            .get("modId")
+            .and_then(Value::as_u64)
+            .map(|value| value.to_string())
+            .ok_or_else(|| "CurseForge returned a pack file without a project id".to_owned())?;
+        if resolved_project_id != project_id
+            || file.get("id").and_then(json_u64) != file_id.parse::<u64>().ok()
+        {
+            return Err("CurseForge returned a pack file from a different project".to_owned());
+        }
+        if file.get("isAvailable").and_then(Value::as_bool) == Some(false) {
+            return Err("the selected CurseForge pack file is no longer available".to_owned());
+        }
+        let file_name = required_curseforge_text(&file, "fileName", 256)?;
+        if !file_name.to_ascii_lowercase().ends_with(".zip")
+            || file_name.contains(['/', '\\', ':'])
+            || Path::new(&file_name)
+                .file_name()
+                .and_then(|value| value.to_str())
+                != Some(file_name.as_str())
+        {
+            return Err("the selected CurseForge pack filename is unsafe".to_owned());
+        }
+        let file_size = file.get("fileLength").and_then(json_u64).unwrap_or(0);
+        if file_size == 0 || file_size > MAX_SERVER_JAR_BYTES {
+            return Err("the CurseForge file size is outside Helix safety limits".to_owned());
+        }
+        progress("Resolving the publisher's CurseForge server pack", 11);
+        let server_pack = self.resolve_curseforge_server_pack(project_id, &file)?;
+        let compressed_install_bytes = server_pack
+            .2
+            .saturating_add(file_size)
+            .saturating_add(MAX_SERVER_JAR_BYTES)
+            .saturating_add(DISK_HEADROOM_BYTES);
+        ensure_disk_space(&self.instance_root, compressed_install_bytes)?;
+        let url = self.resolve_curseforge_download_url(project_id, &file)?;
+        require_forgecdn_host(&url)?;
+        download_with_progress(
+            &archive_path,
+            file_size,
+            "Downloading the CurseForge pack",
+            (16, 22),
+            progress,
+            || {
+                self.curl_no_redirect(
+                    &url,
+                    &archive_path,
+                    MAX_SERVER_JAR_BYTES,
+                    remaining_download_seconds(deadline)?,
+                )
+            },
+        )?;
+        progress("Verifying the CurseForge archive", 23);
+        self.verify_curseforge_download(&archive_path, &file, file_size, "pack archive")?;
+        progress("Reading the CurseForge manifest", 24);
+        let pack = read_curseforge_manifest(&archive_path)?;
+        let (installed_server_files, excluded_launch_files, server_pack_filename) = {
+            let (server_pack_meta, server_pack_name, server_pack_size) = server_pack;
+            let server_pack_path = staging_path.join(".helix-server-pack.zip");
+            let server_pack_url =
+                self.resolve_curseforge_download_url(project_id, &server_pack_meta)?;
+            require_forgecdn_host(&server_pack_url)?;
+            download_with_progress(
+                &server_pack_path,
+                server_pack_size,
+                "Downloading the CurseForge server pack",
+                (28, 40),
+                progress,
+                || {
+                    self.curl_no_redirect(
+                        &server_pack_url,
+                        &server_pack_path,
+                        MAX_CURSEFORGE_SERVER_PACK_BYTES,
+                        remaining_download_seconds(deadline)?,
+                    )
+                },
+            )?;
+            progress("Verifying the publisher’s server pack", 41);
+            self.verify_curseforge_download(
+                &server_pack_path,
+                &server_pack_meta,
+                server_pack_size,
+                "server pack archive",
+            )?;
+            progress("Validating and extracting the CurseForge server pack", 43);
+            let extraction =
+                inspect_curseforge_server_pack(&server_pack_path, staging_path, deadline)?;
+            ensure_disk_space(
+                &self.instance_root,
+                extraction
+                    .unpacked_bytes
+                    .saturating_add(MAX_SERVER_JAR_BYTES)
+                    .saturating_add(DISK_HEADROOM_BYTES),
+            )?;
+            extract_curseforge_server_pack(&server_pack_path, staging_path, &extraction, deadline)?;
+            fs::remove_file(&server_pack_path).map_err(|_| {
+                "could not remove the verified CurseForge server-pack archive".to_owned()
+            })?;
+            (
+                extraction.mod_jar_count,
+                extraction.skipped_helix_owned_files,
+                Some(server_pack_name),
+            )
+        };
+        let installed_modpack = InstalledModpack {
+            schema_version: 1,
+            provider: helix_privd::ModpackProvider::Curseforge,
+            icon_url,
+            project_id: project_id.to_owned(),
+            project_title: pack.name.clone(),
+            version_id: file_id.to_owned(),
+            version_name: file
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(|value| clean_text(value, 256))
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| pack.version.clone()),
+            version_number: pack.version.clone(),
+            minecraft_version: pack.minecraft_version.clone(),
+            loader: pack.loader.clone(),
+            loader_version: pack.loader_version.clone(),
+        };
+        fs::remove_file(&archive_path)
+            .map_err(|_| "could not remove the pack manifest archive".to_owned())?;
+        Ok(PreparedZip {
+            pack,
+            tracked: Some(installed_modpack),
+            file_name,
+            installed_server_files,
+            excluded_launch_files,
+            server_pack_filename,
+        })
     }
 
     pub(super) fn update_minecraft_modpack(
@@ -1311,7 +1493,10 @@ impl NativeManager {
             "runtime_validation_performed": true,
             "previous_state_restored": !was_running,
             "preserved_local_files": preserved.len(),
-            "excluded_client_only_files": prepared.excluded_client_only_files,
+            "excluded_client_only_files": prepared.scan.excluded,
+            "client_only_paths": prepared.scan.excluded,
+            "scanned_mods": prepared.scan.scanned,
+            "compatibility_warnings": prepared.scan.warnings,
             "retention_trashed": retention.as_ref().ok().cloned().unwrap_or_default(),
             "retention_error": retention.err()
         }))
@@ -1671,13 +1856,14 @@ impl NativeManager {
         updated.artifact_sha256 = artifact_sha256;
         updated.unix_args = unix_args;
         updated.modpack = Some(metadata.clone());
+        let scan = check_update_mods(staging_path, &metadata, installed, deadline, progress)?;
         progress("Hashing staged files for the new inventory", 46);
         let lock = build_modpack_lock(staging_path, &metadata)?;
         write_modpack_lock(staging_path, &lock)?;
         Ok(PreparedModpackUpdate {
             manifest: updated,
             lock,
-            excluded_client_only_files: Vec::new(),
+            scan,
         })
     }
 
@@ -1706,8 +1892,11 @@ impl NativeManager {
             .and_then(Value::as_u64)
             .map(|id| id.to_string())
             != Some(project_id.to_owned())
+            || file.get("id").and_then(json_u64) != version_id.parse::<u64>().ok()
         {
-            return Err("CurseForge returned an update from a different project".to_owned());
+            return Err(
+                "CurseForge returned an update from a different project or release".to_owned(),
+            );
         }
         if file.get("isAvailable").and_then(Value::as_bool) == Some(false) {
             return Err(
@@ -1752,7 +1941,6 @@ impl NativeManager {
         let pack = read_curseforge_manifest(&archive_path)?;
         require_compatible_modpack_line(installed, &pack.minecraft_version, &pack.loader)?;
 
-        let mut excluded_client_only_files = Vec::new();
         {
             let (server_pack, _, server_pack_size) =
                 self.resolve_curseforge_server_pack(project_id, &file)?;
@@ -1796,12 +1984,6 @@ impl NativeManager {
                 36,
             );
             extract_curseforge_server_pack(&server_pack_path, staging_path, &extraction, deadline)?;
-            // A legacy inventory must describe the original, unfiltered release.
-            if version_id != installed.version_id {
-                progress("Checking for incompatible client mods", 37);
-                excluded_client_only_files =
-                    exclude_client_mods(staging_path, &extraction, deadline)?;
-            }
             fs::remove_file(&server_pack_path)
                 .map_err(|_| "could not remove the verified CurseForge server pack".to_owned())?;
         }
@@ -1857,13 +2039,14 @@ impl NativeManager {
         updated.artifact_sha256 = artifact_sha256;
         updated.unix_args = unix_args;
         updated.modpack = Some(metadata.clone());
+        let scan = check_update_mods(staging_path, &metadata, installed, deadline, progress)?;
         progress("Hashing staged files for the new inventory", 46);
         let lock = build_modpack_lock(staging_path, &metadata)?;
         write_modpack_lock(staging_path, &lock)?;
         Ok(PreparedModpackUpdate {
             manifest: updated,
             lock,
-            excluded_client_only_files,
+            scan,
         })
     }
 
@@ -2514,7 +2697,7 @@ fn validate_slug(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_disk_space(path: &Path, required: u64) -> Result<(), String> {
+pub(super) fn ensure_disk_space(path: &Path, required: u64) -> Result<(), String> {
     let available = fs2::available_space(path)
         .map_err(|_| "could not verify free space for the modpack install".to_owned())?;
     if available < required {
@@ -2671,6 +2854,67 @@ fn bounded_string_array(
 
 fn valid_hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn may_retry_import(logs: &str) -> bool {
+    if logs.len() > 512 * 1024 {
+        return false;
+    }
+    let lower = logs.to_ascii_lowercase();
+    logs.contains(") has failed to load correctly")
+        && logs.contains("Attempted to load class net/minecraft/client/")
+        && logs.contains(" for invalid dist DEDICATED_SERVER")
+        && ![
+            "outofmemoryerror",
+            "java heap space",
+            "gc overhead limit exceeded",
+        ]
+        .iter()
+        .any(|term| lower.contains(term))
+}
+
+fn validate_zip_source(request: &MinecraftModpackCreateSpec) -> Result<(), String> {
+    if let Some(import) = &request.client_import {
+        if !request.project_id.is_empty()
+            || !request.version_id.is_empty()
+            || request.provider == helix_privd::ModpackProvider::Curseforge
+        {
+            return Err(
+                "Choose either a tracked catalog release or an untracked client upload".to_owned(),
+            );
+        }
+        if !matches!(
+            import.loader.as_str(),
+            "fabric" | "quilt" | "forge" | "neoforge"
+        ) {
+            return Err("Choose Fabric, Quilt, Forge or NeoForge for this pack".to_owned());
+        }
+        for version in [&import.minecraft_version, &import.loader_version] {
+            super::validate_version(version)?;
+            if !version.starts_with(|c: char| c.is_ascii_digit()) || version.contains("..") {
+                return Err("Use exact Minecraft and loader version numbers".to_owned());
+            }
+        }
+    } else if ![&request.project_id, &request.version_id]
+        .iter()
+        .all(|value| {
+            value
+                .parse::<u64>()
+                .is_ok_and(|id| id > 0 && id.to_string() == value.as_str())
+        })
+    {
+        return Err("CurseForge installs need numeric project and file ids".to_owned());
+    }
+    Ok(())
+}
+
+struct PreparedZip {
+    pack: CurseforgePack,
+    tracked: Option<InstalledModpack>,
+    file_name: String,
+    installed_server_files: usize,
+    excluded_launch_files: usize,
+    server_pack_filename: Option<String>,
 }
 
 struct CurseforgePack {
@@ -3002,68 +3246,110 @@ fn inspect_curseforge_server_pack(
     })
 }
 
-// Only inspect freshly extracted publisher files. A filename, loader display
-// test or dependency side alone says nothing reliable about server support.
-fn exclude_client_mods(
+// Scan only a pristine, broker-owned staging tree. Never trust an old world,
+// a client filename, or a path written by an already-running game.
+fn isolate_failed_mod(
     staging: &Path,
-    plan: &CurseforgeServerPackPlan,
-    deadline: Instant,
-) -> Result<Vec<String>, String> {
-    let mut excluded = Vec::new();
-    for entry in &plan.entries {
-        ensure_before(deadline)?;
-        let key = entry.relative_path.to_ascii_lowercase();
-        if !key.starts_with("mods/euphoriapatcher")
-            || !key.ends_with(".jar")
-            || key.matches('/').count() != 1
-            || entry.size > 32 * 1024 * 1024
-        {
-            continue;
-        }
-        let path = staging.join(&entry.relative_path);
-        if is_euphoria_patcher(&path).unwrap_or(false) {
-            excluded.push(entry.relative_path.clone());
-        }
+    scan: &mut compatibility::Scan,
+    failure: &FailedImport,
+) -> Result<(), String> {
+    let candidate = compatibility::crash_candidate(staging, &failure.logs)
+        .filter(|path| !scan.excluded.contains(path) && scan.excluded.len() + 1 < scan.scanned)
+        .ok_or_else(|| {
+            format!(
+                "{} · No client mod could be safely isolated",
+                failure.reason
+            )
+        })?;
+    scan.warnings.push(format!("Startup identified {candidate} as incompatible with a dedicated server. Retried once from the original upload."));
+
+    let folder = staging.join("disabled-mods");
+    if !fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
+        fs::create_dir(&folder).map_err(|_| "Cannot prepare disabled mods")?;
     }
-    if excluded.len() >= plan.mod_jar_count {
-        return Err("the CurseForge server pack contains no remaining server mods".to_owned());
-    }
-    for relative in &excluded {
-        fs::remove_file(staging.join(relative))
-            .map_err(|_| "could not exclude a client mod from the staged pack".to_owned())?;
-    }
-    Ok(excluded)
+    let name = candidate
+        .strip_prefix("mods/")
+        .filter(|p| !p.contains('/'))
+        .ok_or("Invalid mod filename")?;
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        staging.join(&candidate),
+        rustix::fs::CWD,
+        folder.join(name),
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(|_| "Cannot set aside the incompatible mod")?;
+    scan.excluded.push(candidate);
+    Ok(())
 }
 
-fn is_euphoria_patcher(path: &Path) -> Option<bool> {
-    const LIMIT: u64 = 256 * 1024;
-    let mut jar = ZipArchive::new(File::open(path).ok()?).ok()?;
-    let mut ids = Vec::new();
-    for name in [
-        "META-INF/neoforge.mods.toml",
-        "META-INF/mods.toml",
-        "fabric.mod.json",
-    ] {
-        let Ok(entry) = jar.by_name(name) else {
-            continue;
-        };
-        let mut body = String::new();
-        if entry.size() > LIMIT
-            || entry.take(LIMIT + 1).read_to_string(&mut body).ok()? as u64 > LIMIT
-        {
-            return None;
-        }
-        if name == "fabric.mod.json" {
-            let metadata: Value = serde_json::from_str(&body).ok()?;
-            ids.push(metadata.get("id")?.as_str()?.to_owned());
-        } else {
-            let metadata: toml::Table = toml::from_str(&body).ok()?;
-            for item in metadata.get("mods")?.as_array()? {
-                ids.push(item.get("modId")?.as_str()?.to_owned());
-            }
+fn check_staged_mods(
+    staging: &Path,
+    loader: &str,
+    minecraft: &str,
+    deadline: Instant,
+    progress: &JobProgress<'_>,
+    milestone: u8,
+) -> Result<compatibility::Scan, String> {
+    ensure_before(deadline)?;
+    progress("Checking mod metadata and required dependencies", milestone);
+    let scan = compatibility::scan(staging, loader, minecraft)?;
+    ensure_before(deadline)?;
+    if !scan.excluded.is_empty() {
+        let disabled = staging.join("disabled-mods");
+        fs::create_dir(&disabled)
+            .map_err(|_| "could not create an empty disabled-mods folder".to_owned())?;
+        for path in &scan.excluded {
+            let name = path
+                .strip_prefix("mods/")
+                .filter(|name| {
+                    !name.contains(['/', '\\']) && name.to_ascii_lowercase().ends_with(".jar")
+                })
+                .ok_or_else(|| "invalid client mod path".to_owned())?;
+            fs::rename(staging.join(path), disabled.join(name))
+                .map_err(|_| format!("could not move {path} to disabled-mods"))?;
         }
     }
-    Some(!ids.is_empty() && ids.iter().all(|id| id == "euphoria_patcher"))
+    progress(
+        &format!(
+            "Checked {} mods · {} set aside in disabled-mods · {} warnings",
+            scan.scanned,
+            scan.excluded.len(),
+            scan.warnings.len()
+        ),
+        milestone,
+    );
+    Ok(scan)
+}
+
+struct FailedImport {
+    logs: String,
+    reason: String,
+}
+
+fn check_update_mods(
+    staging: &Path,
+    metadata: &InstalledModpack,
+    installed: &InstalledModpack,
+    deadline: Instant,
+    progress: &JobProgress<'_>,
+) -> Result<compatibility::Scan, String> {
+    // Reconstruct the exact old inventory for servers that predate update tracking.
+    if installed.version_id == metadata.version_id {
+        return Ok(compatibility::Scan {
+            scanned: 0,
+            excluded: Vec::new(),
+            warnings: Vec::new(),
+        });
+    }
+    check_staged_mods(
+        staging,
+        &metadata.loader,
+        &metadata.minecraft_version,
+        deadline,
+        progress,
+        45,
+    )
 }
 
 fn extract_curseforge_server_pack(
@@ -3870,6 +4156,7 @@ mod tests {
             port_policies: Mutex::new(()),
             console_archives: Mutex::new(HashMap::new()),
             console_stops: Mutex::new(HashMap::new()),
+            resource_samples: Default::default(),
             tps_cache: Mutex::new(HashMap::new()),
             amp: None,
         };
@@ -3887,6 +4174,8 @@ mod tests {
         )
         .expect("write old inventory");
         let manifest = InstanceManifest {
+            benchmark_expires_at_unix_ms: None,
+            loopback_only: false,
             schema_version: MANIFEST_VERSION,
             kind: crate::native::GameKind::Minecraft,
             id: id.to_owned(),
@@ -4017,40 +4306,73 @@ mod tests {
             jar.start_file("META-INF/neoforge.mods.toml", SimpleFileOptions::default())
                 .unwrap();
             jar.write_all(metadata.as_bytes()).unwrap();
-            let size = jar.finish().unwrap().metadata().unwrap().len();
-            entries.push(CurseforgeServerPackEntry {
-                relative_path,
-                size,
-                archive_index: entries.len(),
-            });
+            jar.finish().unwrap();
+            entries.push(relative_path);
         }
-        let mut plan = CurseforgeServerPackPlan {
-            entries,
-            mod_jar_count: 1,
-            skipped_helix_owned_files: 0,
-            unpacked_bytes: 0,
-        };
         let deadline = Instant::now() + Duration::from_secs(10);
-        let others = plan.entries.split_off(1);
-        assert!(exclude_client_mods(staging, &plan, deadline).is_err());
-        assert!(staging.join(&plan.entries[0].relative_path).exists());
-        plan.entries.extend(others);
-        plan.mod_jar_count = plan.entries.len();
-        let skipped = exclude_client_mods(staging, &plan, deadline).unwrap();
-        assert_eq!(skipped, vec![plan.entries[0].relative_path.clone()]);
-        assert!(!staging.join(&skipped[0]).exists());
-        assert!(
-            plan.entries[1..]
-                .iter()
-                .all(|e| staging.join(&e.relative_path).exists())
-        );
+        let original = file_sha256(&staging.join(&entries[0])).unwrap();
+        let old = installed("old");
         assert_eq!(
-            build_modpack_lock(staging, &installed("new"))
+            check_update_mods(staging, &old, &old, deadline, &|_, _| {})
                 .unwrap()
-                .managed_files
-                .len(),
-            3
+                .scanned,
+            0
         );
+        assert!(staging.join(&entries[0]).exists());
+        let scan =
+            check_update_mods(staging, &installed("new"), &old, deadline, &|_, _| {}).unwrap();
+        assert_eq!(scan.scanned, 4);
+        assert_eq!(scan.excluded, vec![entries[0].clone()]);
+        assert!(!staging.join(&entries[0]).exists());
+        assert!(entries[1..].iter().all(|e| staging.join(e).exists()));
+        let saved = entries[0].replacen("mods/", "disabled-mods/", 1);
+        assert_eq!(file_sha256(&staging.join(&saved)).unwrap(), original);
+        let lock = build_modpack_lock(staging, &installed("new")).unwrap();
+        assert_eq!(lock.managed_files.len(), 4);
+        assert!(
+            lock.managed_files
+                .iter()
+                .any(|file| file.path == saved && file.sha256 == original)
+        );
+    }
+
+    #[test]
+    fn client_import_cannot_shadow_a_tracked_release_or_use_unpinned_versions() {
+        let mut request: MinecraftModpackCreateSpec = serde_json::from_value(json!({
+            "name": "Demo", "memory_mb":4096, "max_players":10, "start_on_boot":false, "eula_accepted":true,
+            "client_import": { "source_path":"upload", "minecraft_version":"1.21.1", "loader":"neoforge", "loader_version":"21.1.265" }
+        })).unwrap();
+        validate_zip_source(&request).unwrap();
+        assert!(request.online_mode);
+        request.project_id = "1298402".into();
+        request.version_id = "9981054".into();
+        assert!(validate_zip_source(&request).is_err());
+        request.project_id.clear();
+        request.version_id.clear();
+        request.provider = helix_privd::ModpackProvider::Curseforge;
+        assert!(validate_zip_source(&request).is_err());
+        request.provider = helix_privd::ModpackProvider::Modrinth;
+        for invalid in ["latest", "../loader", ".", "", "1..1", "1.20?url"] {
+            request.client_import.as_mut().unwrap().loader_version = invalid.into();
+            assert!(validate_zip_source(&request).is_err());
+        }
+    }
+
+    #[test]
+    fn client_retry_never_runs_for_memory_or_ambiguous_failures() {
+        let message = "Graphics (graphics) has failed to load correctly\nAttempted to load class net/minecraft/client/Minecraft for invalid dist DEDICATED_SERVER";
+        assert!(may_retry_import(message));
+        assert!(!may_retry_import(&format!("OutOfMemoryError {message}")));
+        assert!(!may_retry_import("Minecraft exited with code 0"));
+        let temp = tempfile::tempdir().unwrap();
+        let failure = FailedImport {
+            logs: message.to_owned(),
+            reason: "failed".to_owned(),
+        };
+        let mut scan = compatibility::scan(temp.path(), "forge", "1.21.1").unwrap();
+        let result = isolate_failed_mod(temp.path(), &mut scan, &failure);
+        assert!(matches!(result, Err(reason) if reason.contains("No client mod")));
+        assert!(!temp.path().join("disabled-mods").exists());
     }
 
     #[test]

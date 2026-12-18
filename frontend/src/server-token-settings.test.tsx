@@ -1,6 +1,6 @@
 import render from 'preact-render-to-string';
 import { describe, expect, it } from 'vitest';
-import { ALL_PERMISSIONS, ServerTokenSettings, catalog, individualPermissions, permissionLabel, tokenStatus } from './server-token-settings';
+import { ALL_PERMISSIONS, ServerTokenSettings, canIssueToken, catalog, individualPermissions, permissionLabel, tokenStatus } from './server-token-settings';
 
 describe('server token settings', () => {
   it('loads token management on demand without exposing any credentials', () => {
@@ -38,6 +38,12 @@ describe('server token settings', () => {
       { id: 'two', name: 'Old', servers: ['helix:one'], permissions: ['view'], expires_at: null, revoked_at: null },
     ] });
     expect(data.tokens.map((t) => t.viewable)).toEqual([true, false]);
+    expect(permissionLabel('create')).toBe('Create servers');
+    expect(individualPermissions(['all', 'view', 'create', 'benchmark'])).toEqual(['view']);
+    expect(canIssueToken([], ['all'], false)).toBe(false);
+    expect(canIssueToken([], [], true)).toBe(true);
+    expect(canIssueToken(['test'], [], false)).toBe(false);
+    expect(canIssueToken(Array<string>(64).fill('test'), ['all'], true)).toBe(false);
     expect(permissionLabel(ALL_PERMISSIONS)).toBe('Full access');
     expect(permissionLabel('files.write')).toBe('Write files');
     expect(permissionLabel('something-new')).toBe('something-new');

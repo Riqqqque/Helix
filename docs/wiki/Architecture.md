@@ -1,14 +1,14 @@
 # Architecture
 
-This guide maps the Helix 1.16.2 source. It covers the Rust crates, the frontend,
+This guide maps the Helix 1.17.0 source. It covers the Rust crates, the frontend,
 where data lives, which process runs with which privileges, and how a request
 moves through the system. For a plain-language tour, start with
 [How Helix Works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works).
 
 ```mermaid
 flowchart LR
-  Browser[Browser] --> Gateway[nginx gateway container]
-  Gateway --> D[helixd in dashboard container]
+  Browser[Browser] -->|HTTPS| Gateway[nginx gateway container]
+  Gateway -->|loopback HTTP| D[helixd in dashboard container]
   D --> State[(helix-state.db and helix-metrics.db)]
   D --> System[Read-only host data via helix-system]
   D -->|Unix socket, group helix-broker| P[helix-privd, root]
@@ -21,7 +21,7 @@ flowchart LR
 ## Workspace crates
 
 The Cargo workspace (`Cargo.toml`) has twelve members. All share version
-`1.16.2`, edition 2024, `rust-version = "1.100"`, and the
+`1.17.0`, edition 2024, `rust-version = "1.100"`, and the
 `AGPL-3.0-or-later` license. `unsafe_code` is forbidden workspace-wide.
 
 | Crate | Builds | Role |
@@ -62,6 +62,13 @@ The dashboard is a static Preact 11 and TypeScript app built by Vite into
 - Tests are Vitest files next to the code (`*.test.ts(x)`).
 
 ## Data stores
+
+### Private gateway identity
+
+The gateway keeps its certificate and private key in the `gateway-tls`
+Compose volume. Its identity is separate from the dashboard database.
+[Verify the gateway certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
+over a trusted host connection before configuring a client.
 
 ### Dashboard data directory
 

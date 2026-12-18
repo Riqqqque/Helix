@@ -8,9 +8,11 @@ import './server-token-settings.css';
 
 interface Token { id: string; name: string; servers: string[]; permissions: string[]; createdAt: number | null; expiresAt: number | null; lastUsedAt: number | null; revoked: boolean; authorized: boolean; viewable: boolean }
 const EXPIRY_DAYS = [1, 7, 30, 90, 180, 365];
-/** Grants every server permission, including ones added later. Never host controls. */
+/** Full access to scoped servers does not grant creation. */
 export const ALL_PERMISSIONS = 'all';
 const PERMISSION_LABELS: Record<string, { title: string; detail: string }> = {
+  benchmark: { title: 'Run benchmarks', detail: 'Create temporary worlds and simulate player activity.' },
+  create: { title: 'Create servers', detail: 'Provision new game servers and add them to this token.' },
   view: { title: 'View', detail: 'Status, details, marketplace search' },
   logs: { title: 'Logs', detail: 'Read console output' },
   'files.read': { title: 'Read files', detail: 'List and download' },
@@ -52,7 +54,11 @@ export function tokenStatus(t: Token, now: number): { label: string; usable: boo
 }
 /** Individual permissions shown as checkboxes; Full access is offered separately. */
 export function individualPermissions(permissions: string[]): string[] {
-  return permissions.filter((p) => p !== ALL_PERMISSIONS);
+  return permissions.filter((p) => p !== ALL_PERMISSIONS && p !== 'create' && p !== 'benchmark');
+}
+
+export function canIssueToken(servers: string[], permissions: string[], create: boolean): boolean {
+  return create ? servers.length < 64 : servers.length > 0 && servers.length <= 64 && permissions.length > 0;
 }
 function secretFrom(value: unknown, context: string): { token: string; viewable: boolean } {
   const record = expectRecord(value, context);
@@ -65,6 +71,8 @@ export function ServerTokenSettings({ csrfToken, servers }: { csrfToken: string;
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [days, setDays] = useState<number | null>(null);
+  const [allowBenchmark, setAllowBenchmark] = useState(false);
+  const [allowCreation, setAllowCreation] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<string[]>([ALL_PERMISSIONS]);
   const [secret, setSecretValue] = useState<{ token: string; title: string; note: string } | null>(null);
@@ -123,8 +131,8 @@ export function ServerTokenSettings({ csrfToken, servers }: { csrfToken: string;
       </div>}
       <form class="server-token-settings__form" onSubmit={(e) => { e.preventDefault(); void run(async () => {
         setSecret(null);
-        const created = await requestJson('/api/v1/auth/server-tokens', (value) => secretFrom(value, 'new token'), { csrfToken, method: 'POST', body: { name: name.trim(), servers: selected, permissions, expires_in_days: days } });
-        setSecret({ token: created.token, title: `New token · ${name.trim()}`, note: issuedNote(created.viewable) }); setName(''); await refresh();
+        const created = await requestJson('/api/v1/auth/server-tokens', (value) => secretFrom(value, 'new token'), { csrfToken, method: 'POST', body: { name: name.trim(), servers: selected, permissions: [...permissions, ...(allowCreation ? ['create'] : []), ...(allowBenchmark ? ['benchmark'] : [])], expires_in_days: days } });
+        setSecret({ token: created.token, title: `New token · ${name.trim()}`, note: issuedNote(created.viewable) }); setName(''); setAllowCreation(false); setAllowBenchmark(false); await refresh();
       }); }}>
         <h3>New token</h3>
         <div class="server-token-settings__fields">
@@ -140,13 +148,22 @@ export function ServerTokenSettings({ csrfToken, servers }: { csrfToken: string;
           <div class="server-token-settings__legend-row"><legend>Permissions</legend>{!fullAccess && <button class="button button--quiet button--small" type="button" onClick={() => setPermissions(permissions.length === individual.length ? [] : [...individual])}>{permissions.length === individual.length ? 'Clear' : 'Select all'}</button>}</div>
           {data.permissions.includes(ALL_PERMISSIONS) && <label class="server-token-settings__full">
             <input type="checkbox" checked={fullAccess} onChange={() => setPermissions(fullAccess ? ['view'] : [ALL_PERMISSIONS])} />
-            <span><strong>Full access</strong><small>Everything on the selected servers — files, console, plugins, restarts, backups, settings, updates, network, and removal — including permissions added in future Helix versions. Never the host itself.</small></span>
+            <span><strong>Full access</strong><small>Manage files, console, plugins, restarts, backups, settings, updates, network access and removal for servers in scope. Creation and load testing each require separate permission.</small></span>
           </label>}
           {!fullAccess && <div class="server-token-settings__choices">{individual.map((p) => <label key={p}><input type="checkbox" checked={permissions.includes(p)} onChange={() => setPermissions(toggle(permissions, p))} /><span><strong>{permissionLabel(p)}</strong>{PERMISSION_LABELS[p] && <small class="server-token-settings__hint">{PERMISSION_LABELS[p].detail}</small>}</span></label>)}</div>}
         </fieldset>
+        {data.permissions.includes('create') && <label class="server-token-settings__full">
+          <input type="checkbox" disabled={busy} checked={allowCreation} onChange={(event) => setAllowCreation(event.currentTarget.checked)} />
+          <span><strong>Create servers</strong><small>Allow this token to install and run new game servers. They use host resources and inherit the permissions above. Leave the server list empty to limit access to new servers.</small></span>
+        </label>}
+        {data.permissions.includes('benchmark') && <label class="server-token-settings__full">
+          <input type="checkbox" disabled={busy} checked={allowBenchmark} onChange={(event) => setAllowBenchmark(event.currentTarget.checked)} />
+          <span><strong>Run benchmarks</strong><small>Simulate up to 16 players on temporary, host-only Minecraft servers. Also select Create servers to provision new test worlds. View allows live TPS and MSPT readings.</small></span>
+        </label>}
+        {allowCreation && selected.length >= 64 && <p role="alert">Leave room for new servers in the 64-server limit.</p>}
         <div class="server-token-settings__form-actions">
-          <span>Use HTTPS or an SSH tunnel. Tokens reach only the servers you pick and can't administer the host.</span>
-          <button class="button button--primary" type="submit" disabled={busy || name.trim() === '' || selected.length === 0 || permissions.length === 0}>{busy ? 'Working…' : 'Create token'}</button>
+          <span>Use HTTPS or an SSH tunnel. Only grant permissions the automation needs.</span>
+          <button class="button button--primary" type="submit" disabled={busy || name.trim() === '' || !canIssueToken(selected, allowBenchmark ? [...permissions, 'benchmark'] : permissions, allowCreation)}>{busy ? 'Working…' : 'Create token'}</button>
         </div>
       </form>
       <div class="server-token-settings__list">
@@ -156,7 +173,7 @@ export function ServerTokenSettings({ csrfToken, servers }: { csrfToken: string;
           <div class="server-token-settings__token">
             <div class="server-token-settings__token-title"><strong>{t.name}</strong><span class={`server-token-settings__status ${status.usable ? 'is-ok' : 'is-bad'}`}>{status.label}</span></div>
             <dl>
-              <dt>Servers</dt><dd>{t.servers.map(serverName).join(', ')}</dd>
+              <dt>Servers</dt><dd>{t.servers.map(serverName).join(', ') || 'Created servers only'}</dd>
               <dt>Permissions</dt><dd>{t.permissions.map(permissionLabel).join(', ')}</dd>
               <dt>Created</dt><dd>{t.createdAt === null ? '—' : when(t.createdAt)}</dd>
               <dt>Last used</dt><dd>{t.lastUsedAt === null ? 'Never' : when(t.lastUsedAt)}</dd>

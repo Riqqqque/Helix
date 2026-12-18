@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentType } from 'preact';
+import { createPoll, pollWhenVisible } from './polling';
 import type { PreferenceSyncStatus } from './use-dashboard-preferences';
 import { serverIsLive, serverStatusLabel, serverStatusTone, type HostInventory, type ManagedServer } from './control-api';
 import type { LoadPhase } from './dashboard-model';
@@ -127,7 +128,7 @@ function ShortcutMark({ name, url, icon, size = 22 }: { name: string; url: strin
     setFailed(false);
   }, [resolved]);
   if (resolved !== null && !failed) {
-    return <img class="home-shortcut-icon" referrerPolicy="no-referrer" src={resolved} alt="" width={size} height={size} onError={() => setFailed(true)} />;
+    return <img class="home-shortcut-icon" loading="lazy" decoding="async" referrerPolicy="no-referrer" src={resolved} alt="" width={size} height={size} onError={() => setFailed(true)} />;
   }
   return <span class="home-shortcut-badge" aria-hidden="true">{shortcutLetter(name)}</span>;
 }
@@ -207,10 +208,7 @@ function WidgetToolbar({
 
 function ClockWidget() {
   const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  useEffect(() => pollWhenVisible(() => setNow(new Date()), 1_000), []);
   return (
     <div class="home-clock">
       <strong>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</strong>
@@ -580,36 +578,22 @@ function GlobeHomeWidget({
   const [snapshot, setSnapshot] = useState<GlobeSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    let mounted = true;
-    const controller = new AbortController();
-    const load = async (): Promise<void> => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      try {
-        const next = await getGlobeSnapshot(csrfToken, controller.signal);
-        if (!mounted) return;
+    const globe = createPoll(
+      (signal) => getGlobeSnapshot(csrfToken, signal),
+      (next) => {
         setSnapshot(next);
         setError(null);
-      } catch (reason) {
-        if (!mounted || controller.signal.aborted) return;
-        if (reason instanceof ApiError && reason.status === 401) {
-          onSessionExpired();
-          return;
-        }
-        setError(reason instanceof Error ? reason.message : 'Globe could not load.');
-      }
-    };
-    void load();
-    const tick = (): void => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void load();
-    };
-    const timer = window.setInterval(tick, 8_000);
-    document.addEventListener('visibilitychange', tick);
+      },
+      (reason) => {
+        if (reason instanceof ApiError && reason.status === 401) onSessionExpired();
+        else setError(reason instanceof Error ? reason.message : 'Globe could not load.');
+      },
+    );
+    if (document.visibilityState !== 'hidden') void globe.tick();
+    const unwatch = pollWhenVisible(globe.tick, 8_000);
     return () => {
-      mounted = false;
-      controller.abort();
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', tick);
+      unwatch();
+      globe.stop();
     };
   }, [csrfToken, onSessionExpired]);
   return (

@@ -83,6 +83,45 @@ describe('file uploads', () => {
     });
   });
 
+  it('encodes the exact visible byte range with and without browser support', () => {
+    const sequence = String.fromCharCode(...Uint8Array.from({ length: 256 }, (_, i) => (i + 1) % 256));
+    for (const length of [0, 1, 2, 3, 4, 255, 256, 32767, 32768, 32769, 2097152]) {
+      const input = Uint8Array.from({ length: length + 2 }, (_, i) => i % 256).subarray(1, 1 + length);
+      const expected = btoa(sequence.repeat(Math.ceil(length / 256)).slice(0, length));
+      Object.defineProperty(input, 'toBase64', { value: undefined, configurable: true });
+      expect(bytesToBase64(input)).toBe(expected);
+      const native = vi.fn(function (this: Uint8Array) { expect(this).toBe(input); return expected; });
+      Object.defineProperty(input, 'toBase64', { value: native });
+      expect(bytesToBase64(input)).toBe(expected);
+      expect(native).toHaveBeenCalledOnce();
+    }
+  });
+
+  it.each([{ upload_id: 'other' }, { bytes_written: 2 }, { expected_size: 12 }, {}])(
+    'never finishes an unconfirmed or cancelled upload %j', async mismatch => {
+      const controller = new AbortController();
+      const progress = vi.fn(() => controller.abort());
+      const calls: string[] = [];
+      vi.stubGlobal('fetch', async (path: string) => {
+        calls.push(path.split('/').at(-1)!);
+        const common = { upload_id: 'mine', expected_size: 3 };
+        return Response.json(path.endsWith('/begin')
+          ? { ...common, purpose: 'storage', max_chunk_bytes: 3 }
+          : { ...common, bytes_written: 3, ...mismatch });
+      });
+      const options = {
+        file: new File(['abc'], 'text.txt'), parent: 'dir', purpose: 'storage' as const,
+        csrfToken: 'csrf', onProgress: progress, signal: controller.signal,
+      };
+      await expect(uploadHostFile(options)).rejects.toThrow();
+      expect(progress).toHaveBeenCalledTimes(Object.keys(mismatch).length ? 0 : 1);
+      expect(calls).toEqual(['begin', 'chunk', 'abort']);
+      controller.abort();
+      await expect(uploadHostFile(options)).rejects.toThrow();
+      expect(calls).toHaveLength(3);
+    },
+  );
+
   it('does not start a custom JAR upload for a non-jar name', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

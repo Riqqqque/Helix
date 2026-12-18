@@ -111,6 +111,7 @@ export function ServerPortsCard({
   queryPort,
   extraPorts,
   lanAddress,
+  loopback = false,
   running,
   csrfToken,
   canManageServers,
@@ -124,6 +125,7 @@ export function ServerPortsCard({
   queryPort: number | null;
   extraPorts: ExtraPort[];
   lanAddress: string | null;
+  loopback?: boolean;
   running: boolean;
   csrfToken: string;
   canManageServers: boolean;
@@ -237,7 +239,7 @@ export function ServerPortsCard({
       <InlineError message={dirty ? (draftError ?? error) : error} />
       {notice !== null && <p class="server-ports__notice" role="status">{notice}</p>}
       <footer class="server-ports__foot">
-        <span>{running ? 'Saving recreates the container and restarts the server — players are disconnected for about a minute.' : 'Saving recreates the stopped container; nothing starts.'} Players outside your network also need these ports forwarded on your router.</span>
+        <span>{running ? 'Saving recreates the container and restarts the server — players are disconnected for about a minute.' : 'Saving recreates the stopped container; nothing starts.'} {loopback ? 'Published ports stay on this host.' : 'Players outside your network also need these ports forwarded on your router.'}</span>
         {dirty && <button class="button button--quiet" type="button" disabled={busy} onClick={() => { setDraft(extraPorts); setError(null); }}>Discard</button>}
         <button class="button button--primary" type="button" disabled={!canManageServers || !dirty || busy || draftError !== null} title={manageTitle} onClick={() => void save()}>
           {busy ? 'Saving…' : 'Save ports'}

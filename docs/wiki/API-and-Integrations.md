@@ -23,8 +23,8 @@ This page explains how the API works. The two reference pages list every call:
 | --- | --- | --- |
 | Who uses it | The dashboard, or a script logged in as the owner | Scripts and pipelines holding a [server API token](https://github.com/Riqqqque/Helix/wiki/Server-API-Tokens) |
 | Credentials | `helix_session` cookie plus the `X-Helix-CSRF` header; mutations also need `Origin` and `Content-Type: application/json` | `Authorization: Bearer <token>` only. No cookie, no `Origin` |
-| Reach | Everything the account's capabilities allow: host, storage, network, packages, Docker, hooks, terminal, Strands, servers, backups | Only the servers listed on the token, only the permissions on the token |
-| Routes | About 170 method and path pairs | `POST /api/v1/automation/server`, `GET /api/v1/automation/jobs`, `GET /api/v1/automation/jobs/{job_id}/wait` |
+| Reach | Everything the account's capabilities allow: host, storage, network, packages, Docker, hooks, terminal, Strands, servers, backups | Scoped servers only. Creating servers and simulating players require separate grants |
+| Routes | 174 dashboard method and path pairs under `/api/v1` | `POST /api/v1/automation/server`, `GET /api/v1/automation/jobs`, `GET /api/v1/automation/jobs/{job_id}/wait` |
 | Shape | One REST-style route per action | One endpoint; the JSON body names the `operation` |
 
 Use a token for automation. An owner session carries every owner permission,
@@ -34,8 +34,10 @@ so a script that only deploys plugins to one server should never hold it.
 
 In the standard container deployment the dashboard and API are on the gateway
 port, `3100` by default (`HELIX_LAN_PORT`). Every path in these pages is
-relative to that address, for example `http://192.0.2.10:3100/api/v1/servers`.
-The examples use `$HELIX_URL` for it.
+relative to that address, for example `https://192.0.2.10:3100/api/v1/servers`.
+The examples use `$HELIX_URL` for it. [Verify the gateway certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
+and configure client trust before sending credentials. HTTP API requests
+are refused on this port.
 
 The gateway checks three things before a request reaches Helix:
 
@@ -66,7 +68,7 @@ header, and returns:
 | --- | --- |
 | `schema_version` | `1` |
 | `api_version` | `v1` |
-| `helix_version` | The running Helix version, for example `1.16.2` |
+| `helix_version` | The running Helix version, for example `1.17.0` |
 | `openapi_url` | `/api/v1/openapi.json` |
 | `contract_scope` | `server-management` |
 | `capabilities` | The current session's capabilities |
@@ -80,7 +82,7 @@ header, and returns:
 header. Discovery and OpenAPI keep working when the host broker is down, so
 neither is a health check.
 
-The 1.16.2 source describes 173 method and path pairs under `/api/v1`,
+The 1.17.0 source describes 177 method and path pairs under `/api/v1`,
 including host, storage, network, Docker, security, terminal, machine,
 Strand and dashboard routes alongside server management. Many broker
 responses remain open objects. Check the [Dashboard API Reference](https://github.com/Riqqqque/Helix/wiki/Dashboard-API-Reference)
@@ -90,7 +92,7 @@ an older installation.
 ## Signing in as the owner
 
 1. `POST /api/v1/auth/login` with `{"loginName": "...", "password": "..."}`.
-2. The response sets the `helix_session` cookie (`HttpOnly`, `SameSite=Strict`,
+2. The response sets the `helix_session` cookie (`Secure` on the gateway, `HttpOnly`, `SameSite=Strict`,
    host-only) and returns `csrfToken`, `user`, `expiresAtUnixMs` and
    `sessionExpires`.
 3. Send the cookie and `X-Helix-CSRF: <csrfToken>` on every later request,
@@ -309,7 +311,7 @@ Copy it next to your script.
 | Class | Use |
 | --- | --- |
 | `HelixClient(origin, allow_private_http=False, timeout=30)` | Owner session: `login`, `logout`, `discovery`, `servers`, `server`, `server_action`, `server_capabilities`, `server_files`, `iter_server_directory`, `download_file`, `upload_file`, `transfer_file`, `wait_for_job`, `job_status` |
-| `HelixTokenClient(origin, token, timeout=30)` | Token: `execute(operation, **fields)`, `server_capabilities`, `server_files`, `server_action`, `job_status`, `wait_job`, `wait_for_job`, `deploy`, plus the same `download_file`, `upload_file`, `transfer_file` and `iter_server_directory` helpers |
+| `HelixTokenClient(origin, token, timeout=30)` | Token: `execute(operation, **fields)`, `server_capabilities`, `server_files`, `server_action`, `job_status`, `wait_job`, `wait_for_job`, `deploy`, `create_server`, `create_benchmark`, `tick_metrics`, `player_load`, `upload_creation_file`, plus the same `download_file`, `upload_file`, `transfer_file` and `iter_server_directory` helpers |
 
 What it does for you:
 
@@ -324,21 +326,16 @@ What it does for you:
   never overwrites an existing local file.
 - Does not retry general mutations.
 
-Limits to know:
-
-- Plain HTTP is allowed only on loopback. `HelixClient` also allows a private
-  IP with `allow_private_http=True`; `HelixTokenClient` does not, so use HTTPS
-  or a loopback address such as an SSH tunnel. The gateway must accept that
-  address as a host (`HELIX_GATEWAY_HOST` or `HELIX_SECONDARY_GATEWAY_HOST`).
-- The token client has no helper for `/api/v1/automation/jobs/{job_id}/wait`.
-  Use `wait_for_job`, which polls `job_status`, or call the wait route with
-  another HTTP library.
+Use HTTPS with the configured name or IP address. The reference client
+verifies the server certificate against Python's trusted certificates.
+When using a token, `wait_for_job` repeats `wait_job` calls until completion
+or the caller's deadline. A timeout does not cancel the job.
 
 ```python
 import os
 from helix_client import HelixTokenClient
 
-client = HelixTokenClient("http://127.0.0.1:3100", os.environ["HELIX_SERVER_TOKEN"])
+client = HelixTokenClient(os.environ["HELIX_URL"], os.environ["HELIX_SERVER_TOKEN"])
 server = "helix:EXACT-UUID"
 try:
     print(client.server_capabilities(server))

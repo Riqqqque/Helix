@@ -303,7 +303,10 @@ export interface MinecraftCreateInput {
   cpu_millis?: number;
   max_players: number;
   game_port?: number;
-  network_exposure: 'private' | 'public';
+  network_exposure: 'private' | 'public' | 'loopback';
+  level_seed?: string;
+  online_mode?: boolean;
+  benchmark_minutes?: number;
   start_on_boot: boolean;
   eula_accepted: boolean;
   custom_jar?: {
@@ -397,6 +400,8 @@ export interface MinecraftSettingsSaveResult {
 }
 
 export interface NativeServerDetail {
+  loopbackOnly?: boolean;
+  benchmarkExpiresAtUnixMs?: number | null;
   valheimCrossplay?: boolean | null;
   configChanges?: ServerConfigChanges | null;
   id: string;
@@ -1067,6 +1072,9 @@ function parseNativeServerDetail(value: unknown): NativeServerDetail {
   const queryPort = root.query_port == null ? null : number(root, 'query_port');
   return {
     id: expectString(root, 'id', 'server detail'),
+    loopbackOnly: root.loopback_only === true,
+    benchmarkExpiresAtUnixMs: root.benchmark_expires_at_unix_ms == null
+      ? null : expectNumber(root, 'benchmark_expires_at_unix_ms', 'server detail', { integer: true, minimum: 1 }),
     name: expectString(root, 'name', 'server detail'),
     instanceName: expectString(root, 'instance_name', 'server detail'),
     kind,
@@ -1433,7 +1441,7 @@ export function createVRisingServer(input: {
   query_port?: number;
   start_on_boot: boolean;
   wine_runtime_acknowledged: boolean;
-  network_exposure: 'private' | 'public';
+  network_exposure: 'private' | 'public' | 'loopback';
   list_on_browser: boolean;
 }, csrfToken: string): Promise<{ jobId: string }> {
   return requestJson('/api/v1/servers/vrising', (value) => {
@@ -1450,7 +1458,7 @@ export function createValheimServer(input: {
   max_players: number;
   game_port?: number;
   start_on_boot: boolean;
-  network_exposure: 'private' | 'public';
+  network_exposure: 'private' | 'public' | 'loopback';
 }, csrfToken: string): Promise<{ jobId: string }> {
   return requestJson('/api/v1/servers/valheim', (value) => {
     const root = expectRecord(value, 'Valheim job');
@@ -1466,7 +1474,7 @@ export function createTerrariaServer(input: {
   max_players: number;
   game_port?: number;
   start_on_boot: boolean;
-  network_exposure: 'private' | 'public';
+  network_exposure: 'private' | 'public' | 'loopback';
 }, csrfToken: string): Promise<{ jobId: string }> {
   return requestJson('/api/v1/servers/terraria', (value) => {
     const root = expectRecord(value, 'Terraria job');
@@ -1482,7 +1490,7 @@ export function createPalworldServer(input: {
   game_port?: number;
   query_port?: number;
   start_on_boot: boolean;
-  network_exposure: 'private' | 'public';
+  network_exposure: 'private' | 'public' | 'loopback';
   list_on_browser: boolean;
   server_password?: string;
 }, csrfToken: string): Promise<{ jobId: string }> {
@@ -1500,7 +1508,7 @@ export interface ManagedGameCreateInput {
   game_port?: number;
   query_port?: number;
   start_on_boot: boolean;
-  network_exposure: 'private' | 'public';
+  network_exposure: 'private' | 'public' | 'loopback';
   list_on_browser: boolean;
   server_password?: string;
   admin_password?: string;

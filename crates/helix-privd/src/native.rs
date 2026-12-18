@@ -40,17 +40,24 @@ mod archives;
 use archives::*;
 #[cfg(test)]
 mod backup_catalog_tests;
+mod benchmark;
 mod calcite;
+mod client_import;
+mod compatibility;
 mod dont_starve_together;
 mod factorio;
 pub(crate) mod game_def;
 mod hytale;
+mod import_review;
+mod import_trial;
+mod inventory;
 mod marketplace;
 mod modpacks;
 mod operations;
 mod palworld;
 mod project_zomboid;
 mod pumpkin;
+mod quilt;
 #[cfg(test)]
 mod restore_tests;
 mod runtime;
@@ -59,6 +66,7 @@ mod satisfactory;
 mod seven_days_to_die;
 mod sons_of_the_forest;
 mod terraria;
+mod tick_metrics;
 mod transfer;
 mod valheim;
 mod valheim_manage;
@@ -136,6 +144,7 @@ pub struct NativeManager {
     port_policies: Mutex<()>,
     console_archives: Mutex<HashMap<String, Arc<Mutex<ConsoleArchiveWriter>>>>,
     console_stops: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    resource_samples: inventory::ResourceSamples,
     tps_cache: Mutex<HashMap<String, CachedTps>>,
     amp: Option<Arc<AmpClient>>,
 }
@@ -150,6 +159,10 @@ struct ConsoleRetention {
 #[serde(deny_unknown_fields)]
 struct InstanceManifest {
     schema_version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    loopback_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    benchmark_expires_at_unix_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "is_minecraft_kind")]
     kind: GameKind,
     id: String,
@@ -234,7 +247,78 @@ struct ManagedModpackFile {
     sha256: String,
 }
 
+const LOOPBACK_NETWORK: &str = "helix-loopback-v1";
+
+fn validate_loopback_listing(loopback_only: bool, advertised: bool) -> Result<(), String> {
+    if loopback_only && advertised {
+        return Err(
+            "turn off public listing and crossplay relays for loopback-only servers".into(),
+        );
+    }
+    Ok(())
+}
+
+fn loopback_engine_supported(version: &str) -> bool {
+    // Prior versions can forward localhost publications from the LAN.
+    semver::Version::parse(version.trim()).is_ok_and(|v| v >= semver::Version::new(28, 0, 0))
+}
+
+fn verify_loopback_network(network: &Value) -> Result<(), String> {
+    let options = &network["Options"];
+    if network["Name"] != LOOPBACK_NETWORK
+        || network["Driver"] != "bridge"
+        || network["EnableIPv6"] != false
+        || network["Labels"]["io.helix.loopback"] != "v1"
+        || options["com.docker.network.bridge.enable_icc"] != "false"
+        || options["com.docker.network.bridge.gateway_mode_ipv4"] != "nat"
+        || !options["com.docker.network.bridge.trusted_host_interfaces"].is_null()
+    {
+        return Err("the Docker loopback network failed its isolation checks".to_owned());
+    }
+    Ok(())
+}
+
 impl InstanceManifest {
+    fn verify_loopback_settings(&self, data: &Path) -> Result<(), String> {
+        if self.is_valheim() {
+            let text =
+                read_small_regular_file(&data.join("valheim.json"), 64 * 1024, "Valheim settings")?;
+            let config: helix_privd::valheim_config::ValheimSettings = serde_json::from_str(&text)
+                .map_err(|_| "could not verify Valheim relay settings")?;
+            validate_loopback_listing(self.loopback_only, config.crossplay || config.public)?;
+        } else if self.is_vrising() {
+            let text = read_beneath(
+                data,
+                VRISING_HOST_SETTINGS,
+                MAX_VRISING_SETTINGS_BYTES,
+                "V Rising host settings",
+            )?;
+            let config: Value = serde_json::from_str(&text)
+                .map_err(|_| "could not verify V Rising listing settings")?;
+            validate_loopback_listing(
+                self.loopback_only,
+                config["ListOnSteam"] != false || config["ListOnEOS"] != false,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn published_port(&self, port: u16, protocol: &str) -> String {
+        let host = if self.loopback_only {
+            "127.0.0.1"
+        } else {
+            "0.0.0.0"
+        };
+        format!("{host}:{port}:{port}/{protocol}")
+    }
+
+    fn configure_game_network(&self, args: &mut Vec<String>) {
+        if self.loopback_only {
+            args.splice(1..1, ["--network".to_owned(), LOOPBACK_NETWORK.to_owned()]);
+        }
+        insert_extra_ports(args, self);
+    }
+
     fn is_calcite(&self) -> bool {
         self.is_minecraft() && self.software == MinecraftSoftware::Calcite
     }
@@ -641,6 +725,7 @@ impl NativeManager {
             port_policies: Mutex::new(()),
             console_archives: Mutex::new(HashMap::new()),
             console_stops: Mutex::new(HashMap::new()),
+            resource_samples: Default::default(),
             tps_cache: Mutex::new(HashMap::new()),
             amp: None,
         };
@@ -747,13 +832,31 @@ impl NativeManager {
         used
     }
 
+    pub fn is_loopback_only(&self, instance_id: &str) -> Result<bool, String> {
+        Ok(self.load_manifest(native_id(instance_id))?.loopback_only)
+    }
+
     pub fn list_servers(&self) -> Result<Vec<AmpServer>, String> {
+        self.inventory(inventory::Purpose::Dashboard)
+    }
+
+    pub fn port_inventory(&self) -> Result<Vec<AmpServer>, String> {
+        self.inventory(inventory::Purpose::Ports)
+    }
+
+    pub fn player_inventory(&self) -> Result<Vec<AmpServer>, String> {
+        self.inventory(inventory::Purpose::Players)
+    }
+
+    fn inventory(&self, purpose: inventory::Purpose) -> Result<Vec<AmpServer>, String> {
         let manifests = self.load_manifests()?;
-        let states = self.runtime_states(&manifests);
+        let dashboard = purpose == inventory::Purpose::Dashboard;
+        let states = self.runtime_states(&manifests, purpose)?;
         let status_targets = manifests
             .iter()
             .filter(|manifest| {
-                manifest.is_minecraft()
+                purpose != inventory::Purpose::Ports
+                    && manifest.is_minecraft()
                     && states
                         .get(&manifest.container_name)
                         .is_some_and(|state| state.running)
@@ -763,12 +866,13 @@ impl NativeManager {
         let mut statuses = collect_minecraft_statuses(&status_targets, |port| {
             minecraft_status(port, Duration::from_millis(450)).ok()
         });
-        let live_ids = manifests
-            .iter()
-            .map(|manifest| manifest.id.clone())
-            .collect();
-        let tps_by_id = self.load_tps_map(&minecraft_rcon_targets(&manifests, &states));
-        self.prune_tps_cache(&live_ids);
+        let tps_by_id = if dashboard {
+            let live_ids = status_targets.iter().map(|(id, _)| id.clone()).collect();
+            self.prune_tps_cache(&live_ids);
+            self.load_tps_map(&minecraft_rcon_targets(&manifests, &states))
+        } else {
+            HashMap::new()
+        };
         let mut servers = Vec::with_capacity(manifests.len());
         for manifest in manifests {
             let state = states
@@ -778,51 +882,57 @@ impl NativeManager {
             let status = statuses.remove(&manifest.id);
             let data_path = self.instance_path(&manifest.id)?;
             let mut warnings = Vec::new();
-            if manifest.is_minecraft()
-                && !manifest.is_calcite()
-                && !data_path.join(manifest.artifact_name()).is_file()
-            {
-                warnings.push("Server executable is missing".to_owned());
-            }
-            if manifest.is_vrising()
-                && !data_path.join("server").join("VRisingServer.exe").is_file()
-            {
-                warnings.push("V Rising dedicated server files are not installed yet".to_owned());
-            }
-            if manifest.is_valheim()
-                && !data_path
-                    .join("server")
-                    .join("valheim_server.x86_64")
-                    .is_file()
-            {
-                warnings.push("Valheim dedicated server files are not installed yet".to_owned());
-            }
-            if manifest.is_terraria()
-                && !data_path.join("serverconfig.txt").is_file()
-                && !data_path.join(READY_MARKER).is_file()
-            {
-                warnings.push("Terraria dedicated server files are not installed yet".to_owned());
-            }
-            if manifest.is_palworld()
-                && !data_path.join("server").join("PalServer.sh").is_file()
-                && !data_path.join(READY_MARKER).is_file()
-            {
-                warnings.push("Palworld dedicated server files are not installed yet".to_owned());
-            }
-            if let Some(def) = manifest.managed_game_def()
-                && !data_path.join(READY_MARKER).is_file()
-                && !def
-                    .install_markers
-                    .iter()
-                    .all(|marker| data_path.join(marker).exists())
-            {
-                warnings.push(format!(
-                    "{} dedicated server files are not installed yet",
-                    def.display
-                ));
-            }
-            if !states.contains_key(&manifest.container_name) {
-                warnings.push("Execution container is missing".to_owned());
+            if dashboard {
+                if manifest.is_minecraft()
+                    && !manifest.is_calcite()
+                    && !data_path.join(manifest.artifact_name()).is_file()
+                {
+                    warnings.push("Server executable is missing".to_owned());
+                }
+                if manifest.is_vrising()
+                    && !data_path.join("server").join("VRisingServer.exe").is_file()
+                {
+                    warnings
+                        .push("V Rising dedicated server files are not installed yet".to_owned());
+                }
+                if manifest.is_valheim()
+                    && !data_path
+                        .join("server")
+                        .join("valheim_server.x86_64")
+                        .is_file()
+                {
+                    warnings
+                        .push("Valheim dedicated server files are not installed yet".to_owned());
+                }
+                if manifest.is_terraria()
+                    && !data_path.join("serverconfig.txt").is_file()
+                    && !data_path.join(READY_MARKER).is_file()
+                {
+                    warnings
+                        .push("Terraria dedicated server files are not installed yet".to_owned());
+                }
+                if manifest.is_palworld()
+                    && !data_path.join("server").join("PalServer.sh").is_file()
+                    && !data_path.join(READY_MARKER).is_file()
+                {
+                    warnings
+                        .push("Palworld dedicated server files are not installed yet".to_owned());
+                }
+                if let Some(def) = manifest.managed_game_def()
+                    && !data_path.join(READY_MARKER).is_file()
+                    && !def
+                        .install_markers
+                        .iter()
+                        .all(|marker| data_path.join(marker).exists())
+                {
+                    warnings.push(format!(
+                        "{} dedicated server files are not installed yet",
+                        def.display
+                    ));
+                }
+                if !states.contains_key(&manifest.container_name) {
+                    warnings.push("Execution container is missing".to_owned());
+                }
             }
             let (status, players_online, player_count_verified, max_players, version) =
                 if manifest.uses_ready_marker() {
@@ -1304,11 +1414,15 @@ impl NativeManager {
     }
 
     pub fn trash_server(&self, id: &str, confirmation_name: &str) -> Result<Value, String> {
+        let _operation = self.begin_instance_operation(native_id(id), "server removal")?;
         let manifest = self.load_manifest(native_id(id))?;
         if confirmation_name != manifest.name {
             return Err("type the exact server name to confirm removal".to_owned());
         }
-        let _operation = self.begin_instance_operation(&manifest.id, "server removal")?;
+        self.trash_locked_server(&manifest)
+    }
+
+    fn trash_locked_server(&self, manifest: &InstanceManifest) -> Result<Value, String> {
         // Backup folders move too, so the trash sweep must wait.
         let _catalog = self.begin_catalog_operation(&manifest.id, "server removal")?;
         if self.list_trashed_servers()?["servers"]
@@ -1453,8 +1567,17 @@ impl NativeManager {
             .map_err(|_| "could not restore the server data directory".to_owned())?;
         let result = (|| {
             self.create_container(&manifest, &data_destination)?;
-            fs::rename(record_root.join("manifest.json"), &manifest_destination)
-                .map_err(|_| "could not restore the server definition".to_owned())?;
+            if manifest.benchmark_expires_at_unix_ms.is_some() {
+                // Recovery is explicit. Restoring an expired world keeps it stopped and local.
+                let mut recovered = manifest.clone();
+                recovered.benchmark_expires_at_unix_ms = None;
+                write_manifest(&manifest_destination, &recovered)?;
+                fs::remove_file(record_root.join("manifest.json"))
+                    .map_err(|_| "could not retire the benchmark definition".to_owned())?;
+            } else {
+                fs::rename(record_root.join("manifest.json"), &manifest_destination)
+                    .map_err(|_| "could not restore the server definition".to_owned())?;
+            }
             Ok::<(), String>(())
         })();
         if let Err(error) = result {
@@ -1712,15 +1835,15 @@ impl NativeManager {
         Ok(start)
     }
 
-    pub fn write_custom_jar_chunk(
+    pub fn write_import_chunk(
         &self,
         upload_id: &str,
         purpose: FileUploadPurpose,
         offset: u64,
         data_base64: &str,
     ) -> Result<FileUploadProgress, String> {
-        if purpose != FileUploadPurpose::CustomJar {
-            return Err("that upload is not a custom server JAR".to_owned());
+        if purpose == FileUploadPurpose::Storage {
+            return Err("the upload purpose does not match".to_owned());
         }
         let data = decode_upload_chunk(data_base64)?;
         let mut uploads = self.uploads.lock().map_err(|_| upload_lock_error())?;
@@ -1728,8 +1851,8 @@ impl NativeManager {
         let upload = uploads
             .get_mut(upload_id)
             .ok_or_else(|| "that upload is no longer active".to_owned())?;
-        if upload.purpose != FileUploadPurpose::CustomJar {
-            return Err("that upload is not a custom server JAR".to_owned());
+        if upload.purpose != purpose {
+            return Err("the upload purpose does not match".to_owned());
         }
         let written = upload.write_chunk(offset, &data)?;
         Ok(FileUploadProgress {
@@ -1739,43 +1862,48 @@ impl NativeManager {
         })
     }
 
-    pub fn finish_custom_jar_upload(
+    pub fn finish_import_upload(
         &self,
         upload_id: &str,
         purpose: FileUploadPurpose,
     ) -> Result<crate::files::PathResult, String> {
-        if purpose != FileUploadPurpose::CustomJar {
-            return Err("that upload is not a custom server JAR".to_owned());
+        if purpose == FileUploadPurpose::Storage {
+            return Err("the upload purpose does not match".to_owned());
         }
         let mut uploads = self.uploads.lock().map_err(|_| upload_lock_error())?;
         prune_uploads(&mut uploads);
         let upload = uploads
             .remove(upload_id)
             .ok_or_else(|| "that upload is no longer active".to_owned())?;
-        if upload.purpose != FileUploadPurpose::CustomJar {
+        if upload.purpose != purpose {
             uploads.insert(upload_id.to_owned(), upload);
-            return Err("that upload is not a custom server JAR".to_owned());
+            return Err("the upload purpose does not match".to_owned());
         }
         let destination = commit_upload(upload)?;
-        Ok(crate::files::PathResult {
-            path: destination.to_string_lossy().into_owned(),
-        })
+        let path = if purpose == FileUploadPurpose::ClientPack {
+            format!("{upload_id}.zip")
+        } else if upload_id.contains('.') {
+            format!("{upload_id}.jar")
+        } else {
+            destination.to_string_lossy().into_owned()
+        };
+        Ok(crate::files::PathResult { path })
     }
 
-    pub fn abort_custom_jar_upload(
+    pub fn abort_import_upload(
         &self,
         upload_id: &str,
         purpose: FileUploadPurpose,
     ) -> Result<Value, String> {
-        if purpose != FileUploadPurpose::CustomJar {
-            return Err("that upload is not a custom server JAR".to_owned());
+        if purpose == FileUploadPurpose::Storage {
+            return Err("the upload purpose does not match".to_owned());
         }
         let mut uploads = self.uploads.lock().map_err(|_| upload_lock_error())?;
         prune_uploads(&mut uploads);
         if let Some(upload) = uploads.remove(upload_id) {
-            if upload.purpose != FileUploadPurpose::CustomJar {
+            if upload.purpose != purpose {
                 uploads.insert(upload_id.to_owned(), upload);
-                return Err("that upload is not a custom server JAR".to_owned());
+                return Err("the upload purpose does not match".to_owned());
             }
             upload.abort();
         }
@@ -1784,7 +1912,10 @@ impl NativeManager {
 
     pub fn server_detail(&self, id: &str) -> Result<Value, String> {
         let manifest = self.load_manifest(native_id(id))?;
-        let states = self.runtime_states(std::slice::from_ref(&manifest));
+        let states = self.runtime_states(
+            std::slice::from_ref(&manifest),
+            inventory::Purpose::Dashboard,
+        )?;
         let state = states
             .get(&manifest.container_name)
             .cloned()
@@ -1871,6 +2002,7 @@ impl NativeManager {
             "java_version": manifest.java_version,
             "runtime_image": manifest.runtime_image,
             "artifact_sha256": manifest.artifact_sha256,
+            "benchmark_expires_at_unix_ms": manifest.benchmark_expires_at_unix_ms,
             "modpack": manifest.modpack,
             "memory_limit_mb": manifest.memory_mb,
             "cpu_limit_millis": manifest.cpu_millis,
@@ -1879,6 +2011,7 @@ impl NativeManager {
             "extra_ports": manifest.extra_ports,
             "console_endpoint": "local_only",
             "start_on_boot": manifest.start_on_boot,
+            "loopback_only": manifest.loopback_only,
             "created_at_unix_ms": manifest.created_at_unix_ms,
             "data_path": data_path,
             "disk_bytes": disk_bytes,
@@ -3343,9 +3476,11 @@ impl NativeManager {
             || restored_manifest.id != manifest.id
             || restored_manifest.container_name != manifest.container_name
             || restored_manifest.run_uid != manifest.run_uid
+            || restored_manifest.loopback_only != manifest.loopback_only
         {
             return Err("the selected backup does not belong to this server".to_owned());
         }
+        restored_manifest.benchmark_expires_at_unix_ms = manifest.benchmark_expires_at_unix_ms;
         restored_manifest.backup_compression = manifest.backup_compression;
 
         // Extract privately before downtime. An atomic exchange puts the original
@@ -3414,6 +3549,9 @@ impl NativeManager {
                 .map_err(|_| "could not protect the restore directory".to_owned())?;
             self.chown_instance(&recovery, restored_manifest.run_uid)?;
             self.protect_instance_artifacts(&recovery, restored_manifest.run_uid)?;
+            if restored_manifest.loopback_only {
+                restored_manifest.verify_loopback_settings(&recovery)?;
+            }
 
             running = self.runtime_running_checked(&manifest)?;
             if running {
@@ -4064,6 +4202,9 @@ impl NativeManager {
             };
             let manifest = InstanceManifest {
                 schema_version: MANIFEST_VERSION,
+                benchmark_expires_at_unix_ms: benchmark::pending_expiry(spec.benchmark_minutes),
+                loopback_only: spec.network_exposure
+                    == helix_privd::ServerNetworkExposure::Loopback,
                 id: id.clone(),
                 name: spec.name.trim().to_owned(),
                 instance_name: instance_name.clone(),
@@ -4146,11 +4287,14 @@ impl NativeManager {
             })?;
             self.finalize_container_restart_policy(&manifest)?;
             self.ensure_console_archiver(&manifest)?;
+            let expiry = self.arm_benchmark(&manifest, spec.benchmark_minutes)?;
             progress("Online", 100);
             Ok(json!({
                 "instance_id": format!("helix:{id}"),
                 "instance_name": instance_name,
                 "game_port": game_port,
+                "loopback_only": manifest.loopback_only,
+                "benchmark_expires_at_unix_ms": expiry,
                 "port_allocated_automatically": allocated_automatically,
                 "software": spec.software,
                 "query_port": if pumpkin { json!(bedrock_port) } else { Value::Null },
@@ -4191,6 +4335,10 @@ impl NativeManager {
         F: FnMut(&str, u8),
     {
         vrising::validate_create_spec(spec)?;
+        validate_loopback_listing(
+            spec.network_exposure == helix_privd::ServerNetworkExposure::Loopback,
+            spec.list_on_browser,
+        )?;
         let _operation = self.begin_creation_operation()?;
         progress("Checking ports, names, and storage", 6);
         let manifests = self.load_manifests()?;
@@ -4239,6 +4387,9 @@ impl NativeManager {
 
             let manifest = InstanceManifest {
                 schema_version: MANIFEST_VERSION,
+                benchmark_expires_at_unix_ms: None,
+                loopback_only: spec.network_exposure
+                    == helix_privd::ServerNetworkExposure::Loopback,
                 kind: GameKind::VRising,
                 id: id.clone(),
                 name: spec.name.trim().to_owned(),
@@ -4330,6 +4481,7 @@ impl NativeManager {
                 "instance_id": format!("helix:{id}"),
                 "instance_name": instance_name,
                 "game_port": game_port,
+                "loopback_only": manifest.loopback_only,
                 "query_port": query_port,
                 "port_allocated_automatically": allocated_automatically,
                 "manager": "helix",
@@ -4368,6 +4520,10 @@ impl NativeManager {
         F: FnMut(&str, u8),
     {
         valheim::validate_create_spec(spec)?;
+        validate_loopback_listing(
+            spec.network_exposure == helix_privd::ServerNetworkExposure::Loopback,
+            spec.settings.crossplay || spec.settings.public,
+        )?;
         let _operation = self.begin_creation_operation()?;
         progress("Checking ports, names, and storage", 6);
         let manifests = self.load_manifests()?;
@@ -4416,6 +4572,9 @@ impl NativeManager {
 
             let manifest = InstanceManifest {
                 schema_version: MANIFEST_VERSION,
+                benchmark_expires_at_unix_ms: None,
+                loopback_only: spec.network_exposure
+                    == helix_privd::ServerNetworkExposure::Loopback,
                 kind: GameKind::Valheim,
                 id: id.clone(),
                 name: spec.name.trim().to_owned(),
@@ -4479,6 +4638,7 @@ impl NativeManager {
                 "instance_id": format!("helix:{id}"),
                 "instance_name": instance_name,
                 "game_port": game_port,
+                "loopback_only": manifest.loopback_only,
                 "query_port": query_port,
                 "port_allocated_automatically": allocated_automatically,
                 "manager": "helix",
@@ -4566,6 +4726,9 @@ impl NativeManager {
 
             let manifest = InstanceManifest {
                 schema_version: MANIFEST_VERSION,
+                benchmark_expires_at_unix_ms: None,
+                loopback_only: spec.network_exposure
+                    == helix_privd::ServerNetworkExposure::Loopback,
                 kind: GameKind::Terraria,
                 id: id.clone(),
                 name: spec.name.trim().to_owned(),
@@ -4626,6 +4789,7 @@ impl NativeManager {
                 "instance_id": format!("helix:{id}"),
                 "instance_name": instance_name,
                 "game_port": game_port,
+                "loopback_only": manifest.loopback_only,
                 "port_allocated_automatically": allocated_automatically,
                 "manager": "helix",
                 "execution_backend": "docker",
@@ -4664,6 +4828,10 @@ impl NativeManager {
         F: FnMut(&str, u8),
     {
         palworld::validate_create_spec(spec)?;
+        validate_loopback_listing(
+            spec.network_exposure == helix_privd::ServerNetworkExposure::Loopback,
+            spec.list_on_browser,
+        )?;
         let _operation = self.begin_creation_operation()?;
         progress("Checking ports, names, and storage", 6);
         let manifests = self.load_manifests()?;
@@ -4713,6 +4881,9 @@ impl NativeManager {
 
             let manifest = InstanceManifest {
                 schema_version: MANIFEST_VERSION,
+                benchmark_expires_at_unix_ms: None,
+                loopback_only: spec.network_exposure
+                    == helix_privd::ServerNetworkExposure::Loopback,
                 kind: GameKind::Palworld,
                 id: id.clone(),
                 name: spec.name.trim().to_owned(),
@@ -4776,6 +4947,7 @@ impl NativeManager {
                 "instance_id": format!("helix:{id}"),
                 "instance_name": instance_name,
                 "game_port": game_port,
+                "loopback_only": manifest.loopback_only,
                 "query_port": query_port,
                 "port_allocated_automatically": allocated_automatically,
                 "manager": "helix",
@@ -4816,6 +4988,10 @@ impl NativeManager {
     {
         let def = game_def::game_def(kind).ok_or("that game is not natively supported")?;
         spec.validate_for(kind)?;
+        validate_loopback_listing(
+            spec.network_exposure == helix_privd::ServerNetworkExposure::Loopback,
+            spec.list_on_browser,
+        )?;
         let _operation = self.begin_creation_operation()?;
         progress("Checking ports, names, and storage", 6);
         let manifests = self.load_manifests()?;
@@ -4870,6 +5046,9 @@ impl NativeManager {
 
             let manifest = InstanceManifest {
                 schema_version: MANIFEST_VERSION,
+                benchmark_expires_at_unix_ms: None,
+                loopback_only: spec.network_exposure
+                    == helix_privd::ServerNetworkExposure::Loopback,
                 kind,
                 id: id.clone(),
                 name: spec.name.trim().to_owned(),
@@ -4950,6 +5129,7 @@ impl NativeManager {
                 "instance_id": format!("helix:{id}"),
                 "instance_name": instance_name,
                 "game_port": game_port,
+                "loopback_only": manifest.loopback_only,
                 "query_port": (query_port != 0).then_some(query_port),
                 "aux_port": (aux_port != 0).then_some(aux_port),
                 "port_allocated_automatically": allocated_automatically,
@@ -5182,6 +5362,7 @@ impl NativeManager {
         if !manifest.is_vrising() {
             return Err("only V Rising servers have an in-game server list".to_owned());
         }
+        validate_loopback_listing(manifest.loopback_only, list_on_browser)?;
         let _operation = self.begin_instance_operation(&manifest.id, "listing update")?;
         let data_path = self.instance_path(&manifest.id)?;
         let path = vrising_host_settings_path(&data_path);
@@ -5273,7 +5454,8 @@ impl NativeManager {
             return Err("custom JAR servers support Java 17, 21, or 25".to_owned());
         }
         validate_version(spec.version.trim())?;
-        let source = PathBuf::from(custom.source_path.trim());
+        let source = client_import::token_jar_path(&self.custom_import_root, &custom.source_path)
+            .unwrap_or_else(|| PathBuf::from(custom.source_path.trim()));
         if !source.is_absolute()
             || !source
                 .extension()
@@ -5516,41 +5698,6 @@ impl NativeManager {
         Ok(bounded_version_list(fabric_stable_game_versions(&games)))
     }
 
-    fn resolve_quilt(&self, requested_version: &str) -> Result<Artifact, String> {
-        let versions = self.quilt_published_versions()?;
-        let version = resolve_requested_version(requested_version, &versions)?;
-        let (_, version_data) = self.minecraft_version_metadata(&version)?;
-        let loaders = self.fetch_json(
-            &format!("https://meta.quiltmc.org/v3/versions/loader/{version}"),
-            &["meta.quiltmc.org"],
-        )?;
-        let loader = select_stable_quilt_loader(&loaders)?;
-        let installers = self.fetch_json(
-            "https://meta.quiltmc.org/v3/versions/installer",
-            &["meta.quiltmc.org"],
-        )?;
-        let installer = select_stable_quilt_installer(&installers)?;
-        let java_version = version_data
-            .pointer("/javaVersion/majorVersion")
-            .and_then(Value::as_u64)
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or_else(|| fallback_java_version(&version));
-        let url = format!(
-            "https://meta.quiltmc.org/v3/versions/loader/{version}/{loader}/{installer}/server/jar"
-        );
-        require_https_host(&url, &["meta.quiltmc.org"])?;
-        Ok(Artifact {
-            software: MinecraftSoftware::Quilt,
-            version,
-            build: format!("loader-{loader}_installer-{installer}"),
-            java_version,
-            url,
-            local_source: None,
-            expected_hash: None,
-            install_server: false,
-        })
-    }
-
     fn forge_published_versions(&self) -> Result<Vec<String>, String> {
         let promotions = self.fetch_json(
             "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json",
@@ -5672,40 +5819,6 @@ impl NativeManager {
             version: version.clone(),
             build,
             java_version: fallback_java_version(&version),
-            url,
-            local_source: None,
-            expected_hash: None,
-            install_server: false,
-        })
-    }
-
-    fn resolve_pinned_quilt(
-        &self,
-        minecraft_version: &str,
-        loader_version: &str,
-    ) -> Result<Artifact, String> {
-        validate_version(minecraft_version)?;
-        validate_version(loader_version)?;
-        let (_, version_data) = self.minecraft_version_metadata(minecraft_version)?;
-        let installers = self.fetch_json(
-            "https://meta.quiltmc.org/v3/versions/installer",
-            &["meta.quiltmc.org"],
-        )?;
-        let installer = select_stable_quilt_installer(&installers)?;
-        let java_version = version_data
-            .pointer("/javaVersion/majorVersion")
-            .and_then(Value::as_u64)
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or_else(|| fallback_java_version(minecraft_version));
-        let url = format!(
-            "https://meta.quiltmc.org/v3/versions/loader/{minecraft_version}/{loader_version}/{installer}/server/jar"
-        );
-        require_https_host(&url, &["meta.quiltmc.org"])?;
-        Ok(Artifact {
-            software: MinecraftSoftware::Quilt,
-            version: minecraft_version.to_owned(),
-            build: format!("loader-{loader_version}-installer-{installer}"),
-            java_version,
             url,
             local_source: None,
             expected_hash: None,
@@ -6338,6 +6451,9 @@ impl NativeManager {
         run_uid: u32,
         runtime_image: &str,
     ) -> Result<Option<String>, String> {
+        if artifact.software == MinecraftSoftware::Quilt {
+            return self.install_quilt(artifact, data_path, run_uid).map(Some);
+        }
         let installer = data_path.join("server.jar");
         if !installer.is_file() {
             return Err("the loader installer was not downloaded".to_owned());
@@ -6460,11 +6576,64 @@ impl NativeManager {
         Ok(digest.to_owned())
     }
 
+    // Avoid the default bridge, where neighbours could bypass the published
+    // host ports. Share one verified bridge with inter-container traffic off.
+    fn ensure_loopback_network(&self) -> Result<(), String> {
+        let version = self.docker(["version", "--format", "{{.Server.Version}}"], 20)?;
+        if !loopback_engine_supported(&version) {
+            return Err("loopback-only servers require Docker Engine 28 or newer".to_owned());
+        }
+        let inspect = || {
+            self.docker(
+                [
+                    "network",
+                    "inspect",
+                    "--format",
+                    "{{json .}}",
+                    LOOPBACK_NETWORK,
+                ],
+                20,
+            )
+        };
+        let output = match inspect() {
+            Ok(output) => output,
+            Err(_) => {
+                // Another creation may have won the race. Always inspect the
+                // actual network, never fall back to the default bridge.
+                let created = self.docker(
+                    [
+                        "network",
+                        "create",
+                        "--driver",
+                        "bridge",
+                        "--ipv6=false",
+                        "--label",
+                        "io.helix.loopback=v1",
+                        "--opt",
+                        "com.docker.network.bridge.enable_icc=false",
+                        "--opt",
+                        "com.docker.network.bridge.gateway_mode_ipv4=nat",
+                        LOOPBACK_NETWORK,
+                    ],
+                    30,
+                );
+                inspect().map_err(|error| created.err().unwrap_or(error))?
+            }
+        };
+        let network = serde_json::from_str(&output)
+            .map_err(|_| "could not inspect the Docker loopback network")?;
+        verify_loopback_network(&network)
+    }
+
     fn create_container(
         &self,
         manifest: &InstanceManifest,
         data_path: &Path,
     ) -> Result<(), String> {
+        if manifest.loopback_only {
+            manifest.verify_loopback_settings(data_path)?;
+            self.ensure_loopback_network()?;
+        }
         if manifest.is_vrising() {
             return self.create_vrising_container(manifest, data_path);
         }
@@ -6498,8 +6667,8 @@ impl NativeManager {
                 1024
             },
         );
-        let game_tcp = format!("0.0.0.0:{0}:{0}/tcp", manifest.game_port);
-        let game_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.game_port);
+        let game_tcp = manifest.published_port(manifest.game_port, "tcp");
+        let game_udp = manifest.published_port(manifest.game_port, "udp");
         let rcon = format!("127.0.0.1:{0}:{0}/tcp", manifest.rcon_port);
         let mount = format!("type=bind,src={},dst=/data", data_path.display());
         let user = format!("{}:{}", manifest.run_uid, manifest.run_uid);
@@ -6576,9 +6745,9 @@ impl NativeManager {
         } else if manifest.is_pumpkin() {
             args.extend([
                 "--publish".to_owned(),
-                format!("0.0.0.0:{0}:{0}/tcp", manifest.query_port),
+                manifest.published_port(manifest.query_port, "tcp"),
                 "--publish".to_owned(),
-                format!("0.0.0.0:{0}:{0}/udp", manifest.query_port),
+                manifest.published_port(manifest.query_port, "udp"),
                 "--entrypoint".to_owned(),
                 "/data/pumpkin".to_owned(),
                 manifest.runtime_image.clone(),
@@ -6607,7 +6776,7 @@ impl NativeManager {
             }
         }
         insert_cpu_limit(&mut args, manifest.cpu_millis);
-        insert_extra_ports(&mut args, &manifest.extra_ports);
+        manifest.configure_game_network(&mut args);
         args
     }
 
@@ -6656,8 +6825,8 @@ impl NativeManager {
             "no"
         };
         let memory_limit = u64::from(manifest.memory_mb).saturating_add(1024);
-        let game_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.game_port);
-        let query_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.query_port);
+        let game_udp = manifest.published_port(manifest.game_port, "udp");
+        let query_udp = manifest.published_port(manifest.query_port, "udp");
         let mount = format!("type=bind,src={},dst=/data", data_path.display());
         let user = format!("{}:{}", manifest.run_uid, manifest.run_uid);
         let memory = format!("{memory_limit}m");
@@ -6719,7 +6888,7 @@ impl NativeManager {
             manifest.runtime_image.clone(),
         ];
         insert_cpu_limit(&mut args, manifest.cpu_millis);
-        insert_extra_ports(&mut args, &manifest.extra_ports);
+        manifest.configure_game_network(&mut args);
         self.docker_owned(&args, DOCKER_TIMEOUT_SECONDS)?;
         Ok(())
     }
@@ -6735,8 +6904,8 @@ impl NativeManager {
             "no"
         };
         let memory_limit = u64::from(manifest.memory_mb).saturating_add(1024);
-        let game_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.game_port);
-        let query_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.game_port.saturating_add(1));
+        let game_udp = manifest.published_port(manifest.game_port, "udp");
+        let query_udp = manifest.published_port(manifest.game_port.saturating_add(1), "udp");
         let mount = format!("type=bind,src={},dst=/data", data_path.display());
         let user = format!("{}:{}", manifest.run_uid, manifest.run_uid);
         let memory = format!("{memory_limit}m");
@@ -6800,7 +6969,7 @@ impl NativeManager {
             manifest.runtime_image.clone(),
         ];
         insert_cpu_limit(&mut args, manifest.cpu_millis);
-        insert_extra_ports(&mut args, &manifest.extra_ports);
+        manifest.configure_game_network(&mut args);
         self.docker_owned(&args, DOCKER_TIMEOUT_SECONDS)?;
         Ok(())
     }
@@ -6816,7 +6985,7 @@ impl NativeManager {
             "no"
         };
         let memory_limit = u64::from(manifest.memory_mb).saturating_add(512);
-        let game_tcp = format!("0.0.0.0:{0}:{0}/tcp", manifest.game_port);
+        let game_tcp = manifest.published_port(manifest.game_port, "tcp");
         let mount = format!("type=bind,src={},dst=/data", data_path.display());
         let user = format!("{}:{}", manifest.run_uid, manifest.run_uid);
         let memory = format!("{memory_limit}m");
@@ -6887,7 +7056,7 @@ impl NativeManager {
             manifest.runtime_image.clone(),
         ];
         insert_cpu_limit(&mut args, manifest.cpu_millis);
-        insert_extra_ports(&mut args, &manifest.extra_ports);
+        manifest.configure_game_network(&mut args);
         self.docker_owned(&args, DOCKER_TIMEOUT_SECONDS)?;
         Ok(())
     }
@@ -6914,13 +7083,14 @@ impl NativeManager {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| manifest.rcon_password.clone());
-        let list_on_browser = settings
-            .get("list_on_browser")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let list_on_browser = !manifest.loopback_only
+            && settings
+                .get("list_on_browser")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
         let memory_limit = u64::from(manifest.memory_mb).saturating_add(1024);
-        let game_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.game_port);
-        let query_udp = format!("0.0.0.0:{0}:{0}/udp", manifest.query_port);
+        let game_udp = manifest.published_port(manifest.game_port, "udp");
+        let query_udp = manifest.published_port(manifest.query_port, "udp");
         let mount = format!("type=bind,src={},dst=/data", data_path.display());
         let user = format!("{}:{}", manifest.run_uid, manifest.run_uid);
         let memory = format!("{memory_limit}m");
@@ -6994,7 +7164,7 @@ impl NativeManager {
             args.push(format!("HELIX_SERVER_PASSWORD={server_password}"));
         }
         insert_cpu_limit(&mut args, manifest.cpu_millis);
-        insert_extra_ports(&mut args, &manifest.extra_ports);
+        manifest.configure_game_network(&mut args);
         self.docker_owned(&args, DOCKER_TIMEOUT_SECONDS)?;
         Ok(())
     }
@@ -7092,8 +7262,15 @@ impl NativeManager {
                     continue;
                 };
                 args.push("--env".to_owned());
-                args.push(format!("{}={value}", game_def::env_name_for_setting(key)));
+                let variable = game_def::env_name_for_setting(key);
+                if manifest.loopback_only && variable == "HELIX_LIST_ON_BROWSER" {
+                    continue;
+                }
+                args.push(format!("{variable}={value}"));
             }
+        }
+        if manifest.loopback_only {
+            args.extend(["--env".to_owned(), "HELIX_LIST_ON_BROWSER=false".to_owned()]);
         }
         if !has_admin_password {
             args.push("--env".to_owned());
@@ -7110,16 +7287,16 @@ impl NativeManager {
             };
             if slot.tcp {
                 args.push("--publish".to_owned());
-                args.push(format!("0.0.0.0:{port}:{port}/tcp"));
+                args.push(manifest.published_port(port, "tcp"));
             }
             if slot.udp {
                 args.push("--publish".to_owned());
-                args.push(format!("0.0.0.0:{port}:{port}/udp"));
+                args.push(manifest.published_port(port, "udp"));
             }
         }
         args.push(manifest.runtime_image.clone());
         insert_cpu_limit(&mut args, manifest.cpu_millis);
-        insert_extra_ports(&mut args, &manifest.extra_ports);
+        manifest.configure_game_network(&mut args);
         self.docker_owned(&args, DOCKER_TIMEOUT_SECONDS)?;
         Ok(())
     }
@@ -7786,74 +7963,6 @@ impl NativeManager {
         Ok(identity)
     }
 
-    fn runtime_states(&self, manifests: &[InstanceManifest]) -> HashMap<String, RuntimeState> {
-        let mut states = HashMap::new();
-        if let Ok(output) = self.docker(
-            [
-                "ps",
-                "--all",
-                "--filter",
-                "label=io.helix.managed=true",
-                "--format",
-                "{{.Names}}|{{.State}}",
-            ],
-            30,
-        ) {
-            for line in output.lines() {
-                if let Some((name, state)) = line.split_once('|') {
-                    states.insert(
-                        name.to_owned(),
-                        RuntimeState {
-                            running: state == "running",
-                            ..RuntimeState::default()
-                        },
-                    );
-                }
-            }
-        }
-        let running = manifests
-            .iter()
-            .filter(|manifest| {
-                states
-                    .get(&manifest.container_name)
-                    .is_some_and(|state| state.running)
-            })
-            .map(|manifest| manifest.container_name.clone())
-            .collect::<Vec<_>>();
-        if !running.is_empty() {
-            let mut args = vec![
-                "stats".to_owned(),
-                "--no-stream".to_owned(),
-                "--format".to_owned(),
-                "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}".to_owned(),
-            ];
-            args.extend(running);
-            if let Ok(output) = self.docker_owned(&args, 45) {
-                for line in output.lines() {
-                    let mut columns = line.split('|');
-                    let Some(name) = columns.next() else {
-                        continue;
-                    };
-                    let cpu = columns
-                        .next()
-                        .and_then(|value| value.trim_end_matches('%').parse().ok())
-                        .unwrap_or(0.0);
-                    let memory = columns
-                        .next()
-                        .and_then(|value| value.split('/').next())
-                        .and_then(parse_human_bytes)
-                        .map(|bytes| bytes / 1024 / 1024)
-                        .unwrap_or(0);
-                    if let Some(state) = states.get_mut(name) {
-                        state.cpu_percent = cpu;
-                        state.memory_used_mb = memory;
-                    }
-                }
-            }
-        }
-        states
-    }
-
     fn container_running(&self, name: &str) -> bool {
         self.docker(["inspect", "--format", "{{.State.Running}}", name], 20)
             .is_ok_and(|output| output.trim() == "true")
@@ -7964,6 +8073,17 @@ impl NativeManager {
         let name = manifest.container_name.as_str();
         if self.exact_container_identity(name)?.is_none() || self.container_running(name) {
             return Ok(());
+        }
+        if manifest.loopback_only {
+            manifest.verify_loopback_settings(&self.instance_path(&manifest.id)?)?;
+            self.ensure_loopback_network()?;
+            let network = self.docker(
+                ["inspect", "--format", "{{.HostConfig.NetworkMode}}", name],
+                20,
+            )?;
+            if network.trim() != LOOPBACK_NETWORK {
+                return Err("the existing server is not on the Docker loopback network".to_owned());
+            }
         }
         let profile = self
             .docker(
@@ -9162,6 +9282,37 @@ fn validate_binary(path: &Path, label: &str) -> Result<(), String> {
 }
 
 fn validate_create_spec(spec: &MinecraftCreateSpec) -> Result<(), String> {
+    benchmark::validate_request(spec)?;
+    if !spec.online_mode && spec.network_exposure != helix_privd::ServerNetworkExposure::Loopback {
+        return Err("Offline test clients require loopback-only networking".to_owned());
+    }
+    if (!spec.online_mode || spec.level_seed.is_some())
+        && matches!(
+            spec.software,
+            MinecraftSoftware::Pumpkin | MinecraftSoftware::Calcite
+        )
+    {
+        return Err("Fixed seeds and offline test clients require a Java server".to_owned());
+    }
+    if let Some(seed) = &spec.level_seed {
+        if seed.is_empty()
+            || seed.len() > 64
+            || seed.trim() != seed
+            || !seed
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'\\' || b == b' ')
+        {
+            return Err("Enter a seed of 1–64 printable ASCII characters without backslashes or surrounding spaces".to_owned());
+        }
+        // Java hashes overflowing numbers as text, silently generating a different world.
+        let digits = seed.strip_prefix(['+', '-']).unwrap_or(seed);
+        if !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && seed.parse::<i64>().is_err()
+        {
+            return Err("Numeric seeds must fit a signed 64-bit integer".to_owned());
+        }
+    }
     if spec.pumpkin_bedrock_port.is_some() && !matches!(spec.software, MinecraftSoftware::Pumpkin) {
         return Err("A Bedrock port is only accepted for Pumpkin".to_owned());
     }
@@ -9451,39 +9602,6 @@ fn select_stable_fabric_installer(value: &Value) -> Result<String, String> {
         .filter(|version| validate_version(version).is_ok())
         .map(str::to_owned)
         .ok_or_else(|| "Fabric did not report a stable server installer".to_owned())
-}
-
-fn select_stable_quilt_loader(value: &Value) -> Result<String, String> {
-    select_stable_fabric_loader(value).or_else(|_| {
-        value
-            .as_array()
-            .and_then(|entries| {
-                entries.iter().find_map(|entry| {
-                    entry
-                        .pointer("/loader/version")
-                        .or_else(|| entry.get("version"))
-                        .and_then(Value::as_str)
-                })
-            })
-            .filter(|version| validate_version(version).is_ok())
-            .map(str::to_owned)
-            .ok_or_else(|| "Quilt has no loader for that Minecraft version".to_owned())
-    })
-}
-
-fn select_stable_quilt_installer(value: &Value) -> Result<String, String> {
-    select_stable_fabric_installer(value).or_else(|_| {
-        value
-            .as_array()
-            .and_then(|entries| {
-                entries
-                    .iter()
-                    .find_map(|entry| entry.get("version").and_then(Value::as_str))
-            })
-            .filter(|version| validate_version(version).is_ok())
-            .map(str::to_owned)
-            .ok_or_else(|| "Quilt did not report a server installer".to_owned())
-    })
 }
 
 fn resolve_requested_version(requested: &str, versions: &[String]) -> Result<String, String> {
@@ -10399,12 +10517,12 @@ fn server_properties(
          enable-query=true\n\
          enable-rcon=true\n\
          enable-status=true\n\
-         enforce-secure-profile=true\n\
+         enforce-secure-profile={online}\n\
          gamemode=survival\n\
          hardcore=false\n\
-         max-players={}\n\
+         {seed}max-players={}\n\
          motd={}\n\
-         online-mode=true\n\
+         online-mode={online}\n\
          player-idle-timeout=0\n\
          pvp=true\n\
          query.port={}\n\
@@ -10422,6 +10540,12 @@ fn server_properties(
         rcon_password,
         rcon_port,
         game_port,
+        online = spec.online_mode,
+        seed = spec
+            .level_seed
+            .as_ref()
+            .map(|s| format!("level-seed={s}\n"))
+            .unwrap_or_default(),
     )
 }
 
@@ -11163,6 +11287,12 @@ fn update_properties_with_pvp(
         ("spawn-protection", settings.spawn_protection.to_string()),
         ("server-port", new_port.clone()),
     ];
+    if properties
+        .get("online-mode")
+        .is_some_and(|old| old != &settings.online_mode.to_string())
+    {
+        replacements.push(("enforce-secure-profile", settings.online_mode.to_string()));
+    }
     if !legacy_pvp {
         replacements.retain(|(key, _)| *key != "pvp");
     }
@@ -11382,16 +11512,16 @@ fn read_managed_game_settings(data_path: &Path, settings_file: &str) -> Value {
 
 /// Publish a server's extra ports (same host and container port) next to the
 /// other resource flags, before the image name.
-fn insert_extra_ports(args: &mut Vec<String>, ports: &[ExtraPortSpec]) {
+fn insert_extra_ports(args: &mut Vec<String>, manifest: &InstanceManifest) {
     let Some(index) = args.iter().position(|argument| argument == "--memory-swap") else {
         return;
     };
     let mut flags = Vec::new();
-    for entry in ports {
+    for entry in &manifest.extra_ports {
         for (enabled, protocol) in [(entry.protocol.tcp(), "tcp"), (entry.protocol.udp(), "udp")] {
             if enabled {
                 flags.push("--publish".to_owned());
-                flags.push(format!("0.0.0.0:{0}:{0}/{protocol}", entry.port));
+                flags.push(manifest.published_port(entry.port, protocol));
             }
         }
     }
@@ -12244,8 +12374,52 @@ mod tests {
     }
 
     #[test]
+    fn minecraft_test_world_requires_explicit_local_access_and_an_exact_seed() {
+        let mut spec: MinecraftCreateSpec = serde_json::from_value(serde_json::json!({
+            "name":"QA", "version":"1.21.1", "software":"paper", "memory_mb":4096,
+            "max_players":10, "start_on_boot":false, "eula_accepted":true
+        }))
+        .unwrap();
+        assert!(spec.online_mode && spec.level_seed.is_none());
+        let properties = server_properties(&spec, 25565, 25575, "test");
+        assert!(properties.contains("online-mode=true\n") && !properties.contains("level-seed="));
+        spec.online_mode = false;
+        assert!(validate_create_spec(&spec).is_err());
+        spec.network_exposure = helix_privd::ServerNetworkExposure::Public;
+        assert!(validate_create_spec(&spec).is_err());
+        spec.network_exposure = helix_privd::ServerNetworkExposure::Loopback;
+        for seed in [
+            "0",
+            "-9223372036854775808",
+            "9223372036854775807",
+            "Test world",
+        ] {
+            spec.level_seed = Some(seed.to_owned());
+            validate_create_spec(&spec).unwrap();
+            let props = server_properties(&spec, 25565, 25575, "test");
+            assert!(props.contains(&format!("\nlevel-seed={seed}\n")));
+            assert!(props.contains("online-mode=false\n"));
+            assert!(props.contains("enforce-secure-profile=false\n"));
+        }
+        for seed in [
+            "",
+            "9223372036854775808",
+            "1\nop=true",
+            "x\\",
+            " world",
+            "x\r",
+        ] {
+            spec.level_seed = Some(seed.to_owned());
+            assert!(validate_create_spec(&spec).is_err());
+        }
+    }
+
+    #[test]
     fn automatic_create_specs_are_valid_before_a_port_is_resolved() {
         let spec = MinecraftCreateSpec {
+            level_seed: None,
+            benchmark_minutes: None,
+            online_mode: true,
             pumpkin_bedrock_port: None,
             name: "Automatic".to_owned(),
             software: MinecraftSoftware::Paper,
@@ -12361,6 +12535,8 @@ mod tests {
 
         let vrising = InstanceManifest {
             schema_version: MANIFEST_VERSION,
+            benchmark_expires_at_unix_ms: None,
+            loopback_only: false,
             kind: GameKind::VRising,
             id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".to_owned(),
             name: "Castle".to_owned(),
@@ -12638,12 +12814,16 @@ mod tests {
             port_policies: Mutex::new(()),
             console_archives: Mutex::new(HashMap::new()),
             console_stops: Mutex::new(HashMap::new()),
+            resource_samples: Default::default(),
             tps_cache: Mutex::new(HashMap::new()),
             custom_import_root: managed.clone(),
             uploads: Mutex::new(HashMap::new()),
             amp: None,
         };
         let mut spec = MinecraftCreateSpec {
+            level_seed: None,
+            benchmark_minutes: None,
+            online_mode: true,
             pumpkin_bedrock_port: None,
             name: "Private build".to_owned(),
             software: MinecraftSoftware::Custom,
@@ -13370,6 +13550,7 @@ mod tests {
             port_policies: Mutex::new(()),
             console_archives: Mutex::new(HashMap::new()),
             console_stops: Mutex::new(HashMap::new()),
+            resource_samples: Default::default(),
             tps_cache: Mutex::new(HashMap::new()),
             custom_import_root: state_root.join("imports"),
             uploads: Mutex::new(HashMap::new()),
@@ -13432,6 +13613,7 @@ mod tests {
             port_policies: Mutex::new(()),
             console_archives: Mutex::new(HashMap::new()),
             console_stops: Mutex::new(HashMap::new()),
+            resource_samples: Default::default(),
             tps_cache: Mutex::new(HashMap::new()),
             custom_import_root: state_root.join("imports"),
             uploads: Mutex::new(HashMap::new()),
@@ -13441,6 +13623,8 @@ mod tests {
         let backup_id = "1787799939239";
         let manifest = InstanceManifest {
             schema_version: MANIFEST_VERSION,
+            benchmark_expires_at_unix_ms: None,
+            loopback_only: false,
             id: id.to_owned(),
             name: "Test".to_owned(),
             instance_name: "test-f2210f81".to_owned(),
@@ -13576,6 +13760,7 @@ mod tests {
             port_policies: Mutex::new(()),
             console_archives: Mutex::new(HashMap::new()),
             console_stops: Mutex::new(HashMap::new()),
+            resource_samples: Default::default(),
             tps_cache: Mutex::new(HashMap::new()),
             custom_import_root: state_root.join("imports"),
             uploads: Mutex::new(HashMap::new()),
@@ -13584,6 +13769,8 @@ mod tests {
         let id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
         let mut manifest = InstanceManifest {
             schema_version: MANIFEST_VERSION,
+            benchmark_expires_at_unix_ms: None,
+            loopback_only: false,
             id: id.to_owned(),
             name: "Retention".to_owned(),
             instance_name: "retention".to_owned(),
@@ -13913,6 +14100,7 @@ mod tests {
             port_policies: Mutex::new(()),
             console_archives: Mutex::new(HashMap::new()),
             console_stops: Mutex::new(HashMap::new()),
+            resource_samples: Default::default(),
             tps_cache: Mutex::new(HashMap::new()),
             custom_import_root: state_root.join("imports"),
             uploads: Mutex::new(HashMap::new()),
@@ -13922,6 +14110,8 @@ mod tests {
         let trash_id = "8953dc16-3891-42bf-802f-711b3ba2965a";
         let manifest = InstanceManifest {
             schema_version: MANIFEST_VERSION,
+            benchmark_expires_at_unix_ms: None,
+            loopback_only: false,
             id: id.to_owned(),
             name: "Survival".to_owned(),
             instance_name: "survival".to_owned(),
@@ -14137,6 +14327,132 @@ mod tests {
         );
     }
     #[test]
+    fn loopback_publishes_only_local_ports_and_survives_rebuilds() {
+        let mut manifest = example_minecraft_manifest();
+        assert!(!manifest.loopback_only);
+        assert!(
+            serde_json::to_value(&manifest)
+                .unwrap()
+                .get("loopback_only")
+                .is_none()
+        );
+        manifest.loopback_only = true;
+        manifest.extra_ports.push(ExtraPortSpec {
+            port: 8100,
+            protocol: helix_privd::ExtraPortProtocol::Both,
+            label: String::new(),
+        });
+        let mut rebuilt: InstanceManifest =
+            serde_json::from_value(serde_json::to_value(manifest).unwrap()).unwrap();
+        for software in [
+            MinecraftSoftware::Paper,
+            MinecraftSoftware::Pumpkin,
+            MinecraftSoftware::Calcite,
+        ] {
+            rebuilt.software = software;
+            rebuilt.query_port = 25566;
+            let args = NativeManager::minecraft_container_args(&rebuilt, Path::new("/games/test"));
+            assert_eq!(args[1], "--network");
+            assert_eq!(args[2], LOOPBACK_NETWORK);
+            let ports: Vec<_> = args
+                .windows(2)
+                .filter(|pair| pair[0] == "--publish")
+                .map(|pair| pair[1].as_str())
+                .collect();
+            assert!(ports.len() >= 5);
+            assert!(ports.iter().all(|value| value.starts_with("127.0.0.1:")));
+            assert!(ports.contains(&"127.0.0.1:8100:8100/tcp"));
+            assert!(ports.contains(&"127.0.0.1:8100:8100/udp"));
+        }
+    }
+
+    #[test]
+    fn restore_cannot_change_loopback_binding() {
+        let fixture = restore_tests::Fixture::new();
+        let manager = &fixture.manager;
+        let mut current = manager.load_manifest(&fixture.id).unwrap();
+        let archive = manager.archive_data(&current).unwrap();
+        current.loopback_only = true;
+        write_manifest(&manager.manifest_path(&fixture.id).unwrap(), &current).unwrap();
+        let failure = manager
+            .restore_backup(&fixture.id, &backup_id_from_path(&archive))
+            .unwrap_err();
+        assert!(failure.contains("does not belong"));
+        assert!(
+            manager
+                .is_loopback_only(&format!("helix:{}", fixture.id))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn loopback_checks_relay_settings_after_import_or_edit() {
+        assert!(validate_loopback_listing(false, true).is_ok());
+        assert!(validate_loopback_listing(true, true).is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path();
+        let mut manifest = example_minecraft_manifest();
+        manifest.loopback_only = true;
+        manifest.kind = GameKind::Valheim;
+        assert!(manifest.verify_loopback_settings(data).is_err());
+        for (public, crossplay) in [(false, false), (true, false), (false, true)] {
+            let config = helix_privd::valheim_config::ValheimSettings {
+                crossplay,
+                public,
+                ..Default::default()
+            };
+            fs::write(
+                data.join("valheim.json"),
+                serde_json::to_vec(&config).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                manifest.verify_loopback_settings(data).is_ok(),
+                !crossplay && !public
+            );
+        }
+        manifest.kind = GameKind::VRising;
+        fs::create_dir_all(data.join("save/Settings")).unwrap();
+        for listed in [false, true] {
+            let config = json!({"ListOnSteam":false,"ListOnEOS":listed});
+            fs::write(
+                data.join(VRISING_HOST_SETTINGS),
+                serde_json::to_vec(&config).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(manifest.verify_loopback_settings(data).is_ok(), !listed);
+        }
+    }
+
+    #[test]
+    fn loopback_refuses_unknown_engines_and_unverified_bridges() {
+        for version in ["27.5.1", "28.0.0-rc.1", "", "unknown"] {
+            assert!(!loopback_engine_supported(version));
+        }
+        assert!(loopback_engine_supported("28.0.0"));
+        assert!(loopback_engine_supported("29.1.2\n"));
+        let network = json!({
+            "Name": LOOPBACK_NETWORK, "Driver":"bridge", "EnableIPv6": false,
+            "Labels":{"io.helix.loopback":"v1"},
+            "Options":{
+                "com.docker.network.bridge.enable_icc":"false",
+                "com.docker.network.bridge.gateway_mode_ipv4":"nat"
+            }
+        });
+        verify_loopback_network(&network).unwrap();
+        for (key, value) in [
+            ("enable_icc", "true"),
+            ("gateway_mode_ipv4", "routed"),
+            ("trusted_host_interfaces", "eth0"),
+        ] {
+            let mut updated = network.clone();
+            updated["Options"][format!("com.docker.network.bridge.{key}")] = json!(value);
+            assert!(verify_loopback_network(&updated).is_err());
+        }
+        assert!(verify_loopback_network(&json!({})).is_err());
+    }
+
+    #[test]
     fn extra_ports_are_published_before_the_image() {
         let mut args = vec![
             "create".to_owned(),
@@ -14146,21 +14462,20 @@ mod tests {
             "4096m".to_owned(),
             "image:tag".to_owned(),
         ];
-        insert_extra_ports(
-            &mut args,
-            &[
-                ExtraPortSpec {
-                    port: 24_454,
-                    protocol: helix_privd::ExtraPortProtocol::Udp,
-                    label: "Voice chat".to_owned(),
-                },
-                ExtraPortSpec {
-                    port: 8_100,
-                    protocol: helix_privd::ExtraPortProtocol::Both,
-                    label: String::new(),
-                },
-            ],
-        );
+        let mut manifest = example_minecraft_manifest();
+        manifest.extra_ports = vec![
+            ExtraPortSpec {
+                port: 24_454,
+                protocol: helix_privd::ExtraPortProtocol::Udp,
+                label: "Voice chat".to_owned(),
+            },
+            ExtraPortSpec {
+                port: 8_100,
+                protocol: helix_privd::ExtraPortProtocol::Both,
+                label: String::new(),
+            },
+        ];
+        insert_extra_ports(&mut args, &manifest);
         assert_eq!(args.last().unwrap(), "image:tag");
         let joined = args.join(" ");
         assert!(joined.contains("--publish 0.0.0.0:24454:24454/udp"));

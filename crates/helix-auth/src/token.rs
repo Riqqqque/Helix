@@ -20,7 +20,8 @@ impl TokenDomain {
     const fn separator(self) -> &'static [u8] {
         match self {
             Self::Bootstrap => b"helix/bootstrap/v1\0",
-            Self::Session => b"helix/session/v1\0",
+            // Stop accepting cookies issued before HTTPS became mandatory.
+            Self::Session => b"helix/session/v2\0",
             Self::Csrf => b"helix/csrf/v1\0",
             Self::TerminalTicket => b"helix/terminal-ticket/v1\0",
             Self::ServerApi => b"helix/server-api/v1\0",
@@ -117,6 +118,27 @@ pub enum TokenError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_cutover_rejects_plaintext_sessions_but_keeps_automation_tokens() {
+        use sha2::{Digest, Sha256};
+
+        let token = OpaqueToken::generate().unwrap();
+        let old_hash = |domain: &[u8]| {
+            Sha256::new()
+                .chain_update(domain)
+                .chain_update(token.0.as_ref())
+                .finalize()
+        };
+        assert_ne!(
+            token.verification_hash(TokenDomain::Session).as_bytes()[..],
+            old_hash(b"helix/session/v1\0")[..]
+        );
+        assert_eq!(
+            token.verification_hash(TokenDomain::ServerApi).as_bytes()[..],
+            old_hash(b"helix/server-api/v1\0")[..]
+        );
+    }
 
     #[test]
     fn generated_tokens_round_trip_through_the_canonical_encoding() {

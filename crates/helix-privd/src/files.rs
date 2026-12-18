@@ -158,7 +158,7 @@ impl FileManager {
                 omitted_entries = omitted_entries.saturating_add(1);
                 continue;
             }
-            if name.starts_with(".helix-upload-") {
+            if name.starts_with(".helix-upload-") || private_import_path(Path::new(&name)) {
                 continue;
             }
             total_entries = total_entries.saturating_add(1);
@@ -425,6 +425,15 @@ impl FileManager {
         })
     }
 
+    pub(crate) fn upload_parent(&self, upload_id: &str) -> Result<PathBuf, String> {
+        self.uploads
+            .lock()
+            .map_err(|_| upload_lock_error())?
+            .get(upload_id)
+            .map(|upload| upload.parent.clone())
+            .ok_or_else(|| "that upload is no longer active".to_owned())
+    }
+
     pub fn finish_upload(
         &self,
         upload_id: &str,
@@ -630,6 +639,12 @@ impl StreamingUpload {
             .ok_or_else(|| "the upload is too large".to_owned())?;
         if next > self.expected_size {
             return Err("the upload exceeded its declared size".to_owned());
+        }
+        if self.purpose == FileUploadPurpose::ClientPack
+            && self.written == 0
+            && !data.starts_with(JAR_MAGIC)
+        {
+            return Err("the client pack must be a ZIP archive".to_owned());
         }
         if self.purpose == FileUploadPurpose::CustomJar
             && self.written == 0
@@ -1927,11 +1942,23 @@ fn ensure_visible(path: &Path) -> Result<(), String> {
     }
 }
 
+fn private_import_path(path: &Path) -> bool {
+    path.iter().filter_map(|s| s.to_str()).any(|name| {
+        [".helix-review-", ".trial-", ".helix-modpack-staging-"]
+            .iter()
+            .any(|prefix| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok())
+            })
+    })
+}
+
 fn is_blocked(path: &Path) -> bool {
-    BLOCKED_ROOTS
-        .iter()
-        .map(Path::new)
-        .any(|root| path.starts_with(root))
+    private_import_path(path)
+        || BLOCKED_ROOTS
+            .iter()
+            .map(Path::new)
+            .any(|root| path.starts_with(root))
         || BLOCKED_FILES
             .iter()
             .map(Path::new)

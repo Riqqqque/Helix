@@ -63,13 +63,50 @@ specific port), and whether the server should start after the host boots. While
 the server is created, the window shows a spinner, a percent, and the elapsed
 time. The job keeps running if you close the page.
 
+**Host only · loopback** publishes every game, query and extra port on
+127.0.0.1 and keeps firewall exposure off. Connect from the Docker host. This
+requires Docker Engine 28 or later and a verified bridge with inter-container
+traffic disabled. Public listings and Valheim crossplay must be off. Games
+and plugins can still make outbound connections, including to external relays.
+
 ### Minecraft
 
 Pick the software and the Minecraft version. Version choices depend on the
 server. [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) uses `nightly-2026-12-14`
 even when you choose the latest option. Paper, Folia, and Leaves
 leave out experimental versions that create would refuse. You also choose the
-player limit, private or public player access, and accept the Minecraft EULA.
+player limit, player access and whether to accept the Minecraft EULA.
+
+Java servers and modpacks can use a fixed seed. Enter a signed 64-bit number
+or up to 64 printable ASCII characters without backslashes or surrounding
+spaces. Leaving it blank lets Minecraft pick. Offline test clients require
+host-only access. This disables authentication, so local clients can impersonate
+players. Use a disposable world.
+
+#### Temporary benchmarks
+
+Enable host-only access and offline clients, turn automatic startup off, then
+choose a lifetime between 5 and 180 minutes. Once Minecraft responds, the
+countdown starts. Helix moves the stopped test world into **Removed servers**
+on the next minute check after expiry when the instance is free. It remains
+recoverable and uses disk space. Restoring it cancels expiry and keeps local
+port bindings.
+
+On a temporary benchmark you can simulate 1–16 players within the server slot
+limit for 10–300 seconds. The first run builds a separate client image from the
+bundled lockfile. Allow at least 110 extra seconds for connecting after that
+build. Clients must join, spawn and start physics before the timed walk and
+jump pattern begins. A disconnect fails the test. The client supports Java
+1.20 through 1.20.6, 1.21 through 1.21.11 and 26.1 through 26.1.2.
+Servers requiring client mods, resource packs, plugins or allowlists can
+reject these clients.
+
+Compare the baseline with the samples taken during the run. The live readings
+bypass Helix's cache. Server commands can still report rolling averages. Check
+the source and window before comparing two results. Missing values mean no
+reliable measurement was available. See the [automation guide](https://github.com/Riqqqque/Helix/wiki/Automation-API)
+for the same operations from a script.
+
 
 - Forge uses the official installer. New Forge servers can be created for
   Minecraft 1.12 and newer; Forge modpacks install for any version Forge
@@ -521,17 +558,68 @@ CurseForge pack. A modpack is never dropped onto an existing world.
 - CurseForge packs need the API key. When the chosen release has an official
   server pack, Helix uses it, checks its catalog length and SHA-1, and validates
   the whole ZIP before extracting. Without one, choose a release that has server
-  files; Helix does not copy a client's mod list onto a server.
+  files. A failed catalog lookup never triggers a client install.
 - Both pin the exact loader version the pack was built with (Fabric, Quilt,
   Forge, or NeoForge), even when the loader's publisher no longer marks that
   version as the newest stable one, and start an isolated server. A large first boot
   can take several minutes; Helix waits up to 20 minutes and shows the latest
   startup output if the game port never opens.
 
-Helix skips the client-only Euphoria Patcher mod when preparing CurseForge
-server packs for installation or update. This addresses a dedicated server startup
-failure with ATM10SKY 2.5.0 on NeoForge for Minecraft 1.21.1. Players can
-keep Euphoria Patcher on their clients.
+### Smart import
+
+Choose the catalog first to keep tracked updates. If you have a client
+installation, drop its folder or the mods and config folders together onto
+**Smart import**. You can also supply a ZIP up to 2 GiB. A ZIP uploads in
+full. Review it first for private data. Use only trusted files because mod JARs
+run code on the server. Helix extracts top-level mod JARs and supported config
+and defaultconfigs files. Worlds, launcher profiles and start scripts stay out.
+
+If the instance identifies a CurseForge release, choose the matching publisher
+pack for tracked updates. Choosing local files instead installs the supplied
+mods with the exact Minecraft and loader versions you confirm. Local imports
+have no catalog association. You can update the runtime separately.
+
+For an existing Fabric, Forge, NeoForge or Quilt server, stop the server,
+resolve pending file changes and open **Files**. Drop an instance folder,
+mods, a ZIP, loose JARs or config files. Config-only changes are supported
+here. A loose JAR goes to mods, even when dropped in config. Existing files
+outside the reviewed changes stay in place. Use the tracked updater to
+change a publisher pack version. A local overlay keeps the current loader
+and catalog association. Changing publisher-managed JARs can cause later
+updates to pause on a conflict.
+
+Review additions, replacements, ignored paths, disabled files, quarantined
+JARs and warnings. Helix checks changed JAR contents and metadata. It keeps
+broken archives and incompatible loaders out of the active mods folder.
+An existing file is preserved if its proposed replacement is set aside.
+The review expires if the relevant files change. No installation happens
+until you approve it.
+
+Helix tests approved local files on a temporary world with no published ports
+or external network. A clean launcher may download required dependencies
+separately. Two successful game status checks are required. Mods needing
+network access or writes to the mods folder may fail this trial. Use trusted
+mods and check config contents for secrets. This is a compatibility check,
+not a malware scanner or a test of your existing world.
+
+For an existing server, the trial runs before the verified recovery backup
+and the atomic directory swap. The server stays stopped. A failed trial or
+backup leaves its files in place. If persisting the swap fails, Helix tries
+to swap back immediately. The result includes a backup ID for restoring the
+previous state if a problem appears later. Ordinary starts skip import checks.
+Direct host writes, Storage and automation file writes bypass Smart import.
+
+During installation and tracked updates Helix reads staged JAR metadata. It
+moves confirmed client-only files into disabled-mods outside the active mods
+directory and checks dependencies before excluding anything. This includes
+Euphoria Patcher in the ATM10SKY 2.5.0 server pack. Unknown or mixed-purpose
+files stay in place. Review the reported warnings. Regular starts skip this scan.
+
+Only a fresh manual import can retry once, from the original ZIP, when an
+early failure identifies a specific client mod and its metadata corroborates
+the error. After startup, Helix waits three seconds and probes the new server
+again. A successful connection does not guarantee every feature of a modpack
+works. Existing worlds retain the backup and recovery path below.
 
 ### Updating a modpack
 

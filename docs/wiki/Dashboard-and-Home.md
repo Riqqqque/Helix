@@ -134,8 +134,9 @@ ten minutes. Your browser does not contact Open-Meteo directly.
 Shortcut icons are fetched by your browser from the public
 [dashboard-icons](https://github.com/homarr-labs/dashboard-icons) set on
 `cdn.jsdelivr.net`, matched by the icon name, the app name, the host name, or
-the port. A shortcut can also use its own `http(s)` icon address. If no icon
-loads, the tile shows the first letter of its name.
+the port. For a custom icon, use an HTTPS image address. Browsers can block
+an HTTP image on a secure page. If no icon loads, the tile shows the first
+letter of its name.
 
 ### Editing the layout
 
@@ -162,7 +163,7 @@ Choose **Customize**. Home is a 12-column grid with 52-pixel rows.
 | Paste here | **Paste**, or Ctrl+V. Pasted widgets go into the first free spot. |
 | Paste onto another Home | **Paste onto another Home**, then pick the Home. |
 
-On a plain HTTP dashboard the browser often blocks the system clipboard.
+The browser may block access to the system clipboard.
 Helix then pastes from its own saved copy in this browser.
 
 ### Import from Homarr

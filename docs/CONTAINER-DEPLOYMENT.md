@@ -24,10 +24,11 @@ No public domain is required. The source preview defaults to loopback; the
 container layout exposes one exact private address through a constrained
 gateway.
 
-The checked LAN gateway serves plain HTTP. It is intended only for a trusted
-private LAN and does not protect session traffic from a hostile peer on that
-network. Any private-VPN or HTTPS terminator becomes part of the Host, Origin,
-client-address, and cookie security boundary and needs separate review.
+The Compose gateway terminates HTTPS. The private upstream still uses
+loopback HTTP inside the shared network namespace. The gateway enforces
+Host, Origin and client address rules, drops forwarded headers and adds
+`Secure` to session and terminal ticket cookies. Keep the private address
+and client restrictions in place even when using a VPN.
 
 ## Components
 
@@ -180,7 +181,7 @@ those browsers sit on. At minimum, set:
 - `HELIX_LAN_BIND_ADDRESS` to one exact private host address;
 - `HELIX_LAN_PORT` to the chosen private port;
 - `HELIX_GATEWAY_HOST` to the exact browser Host value;
-- `HELIX_BROWSER_ORIGIN` to the exact private browser origin;
+- `HELIX_BROWSER_ORIGIN` to the HTTPS origin, such as `https://192.0.2.10:3100`;
 - `HELIX_ALLOWED_CLIENT_CIDR` to the narrow intended client subnet;
 - `HELIX_BROKER_GID` to the dedicated broker-group GID; and
 - `HELIX_TERMINAL_GID` to the separate terminal-socket group GID; and
@@ -228,6 +229,59 @@ docker compose ps
 
 Do not use `--remove-orphans`, restart Docker globally, or prune shared images,
 containers, or volumes as part of a Helix deployment.
+
+## Verify the gateway certificate
+
+The first start creates a self-signed server certificate in the dedicated
+`gateway-tls` Compose volume. Fetch the **public certificate only** from the
+host over a trusted SSH connection. Replace `my-host` with your SSH host.
+These examples use a POSIX shell and assume Docker access on the host.
+
+```bash
+ssh my-host 'docker exec server-dashboard-gateway cat /var/lib/helix-tls/identity/cert.pem' > helix.pem
+openssl x509 -in helix.pem -noout -sha256 -fingerprint -dates -ext subjectAltName
+```
+
+Compare the SHA-256 fingerprint with the installer output or run the
+following on a trusted server console. Check that the address you plan to
+use appears in the subject alternative names.
+
+```bash
+docker exec server-dashboard-gateway openssl x509 -in /var/lib/helix-tls/identity/cert.pem -noout -sha256 -fingerprint
+```
+
+Stop if the fingerprint differs. After verification, use the file in a
+client that supports a dedicated trust file. For example, substitute your
+actual LAN address here and expect `204`.
+
+```bash
+curl --cacert helix.pem --noproxy '*' --silent --show-error --output /dev/null --write-out '%{http_code}\n' https://192.0.2.10:3100/healthz
+```
+
+For browser use, trust that exact certificate in the current user's browser
+or OS trust store if supported. It is a server certificate, not a certificate
+authority. Never export the private key, disable verification or accept an
+unexpected certificate change.
+
+### Upgrading and renewing
+
+Save unfinished work before upgrading. Helix translates old HTTP browser
+origins to HTTPS in the gateway process, leaving the original settings file
+intact. Sign in again at the HTTPS address. Update bookmarks and every
+automation URL. A redirect cannot protect a token already sent over HTTP.
+If a rollback restores the previous HTTP gateway, stop HTTPS-dependent
+automation and check the installed version before sending credentials.
+
+The certificate lasts 825 days and persists through normal container
+replacement. Plan renewal before expiry and when changing gateway names or
+addresses. Check the volume name and mount on the installed gateway. With
+the gateway stopped, preserve the existing `identity` directory privately
+under a different name in the same volume. Start the gateway with the
+intended settings so it can create a new identity. Verify the new fingerprint
+and update each client. Remove old trust entries once the change is confirmed.
+For a failed rotation, stop the gateway, retain the failed identity separately
+and restore the previous directory and matching settings if still valid.
+Keep the private volume out of shared archives and repositories.
 
 ## First owner
 

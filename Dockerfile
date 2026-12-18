@@ -15,6 +15,7 @@ WORKDIR /build
 ENV CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=2
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
+COPY deploy/benchmark ./deploy/benchmark
 COPY docs/openapi.json ./docs/openapi.json
 COPY examples ./examples
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -28,7 +29,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     install -m 0755 target/release/helix-terminald /tmp/helix-terminald
 
 FROM rust-build AS linux-test
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=tmpfs,target=/probe-fixtures,size=2415919104 \
+    --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \
     rustup component add rustfmt clippy && \
@@ -91,10 +93,13 @@ USER root
 # At least the patched OpenSSL; newer security releases are accepted so a fresh
 # build does not fail once Alpine stops serving an exact older package.
 RUN apk add --no-cache --upgrade \
+      openssl curl \
       'libcrypto3>=3.5.8-r0' \
       'libssl3>=3.5.8-r0' && \
     sed -i 's/^worker_processes  *auto;/worker_processes 1;/' /etc/nginx/nginx.conf && \
     install -d -o 101 -g 101 -m 0755 /etc/nginx/templates
+RUN install -d -o 101 -g 101 -m 0700 /var/lib/helix-tls && touch /var/lib/helix-tls/.volume
+COPY --chmod=0555 deploy/nginx/15-helix-tls.envsh /docker-entrypoint.d/15-helix-tls.envsh
 COPY --chown=101:101 --chmod=0444 deploy/nginx/default.conf.template /etc/nginx/templates/default.conf.template
 USER 101
 EXPOSE 3000

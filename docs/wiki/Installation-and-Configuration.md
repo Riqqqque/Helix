@@ -7,7 +7,7 @@ setting in its configuration files. For a quick first install, start with
 
 > [!CAUTION]
 > Helix is a private-LAN release. The dashboard listens on one private address
-> and serves plain HTTP. Do not bind it to a public address, forward its port,
+> and serves HTTPS. Do not bind it to a public address, forward its port,
 > or put it behind a public tunnel.
 
 ## The pieces
@@ -120,7 +120,7 @@ them, pass `--lan-ip` and `--cidr` too.
     start, or if you passed `--new-token`.
 11. **Starts** the dashboard and gateway and waits until both are healthy.
 12. **Offers a UFW rule** allowing your client network to the dashboard port.
-13. **Checks** that `http://<address>:<port>/healthz` answers, then prints the
+13. **Checks** that `https://<address>:<port>/healthz` answers, then prints the
     summary.
 
 ## Install layout
@@ -198,8 +198,40 @@ that tells Watchtower to leave them alone. The Compose project name is
 | Game servers | Per server | Published by each game container. See [Servers and Marketplace](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace#ports) |
 
 The dashboard answers only on the exact LAN address with the matching Host. On
-the server itself, `http://127.0.0.1:3100` does not answer; use the LAN
+the server itself, `https://127.0.0.1:3100` does not answer; use the LAN
 address.
+
+## Verify the gateway certificate
+
+Helix generates a private key and self-signed server certificate on first
+start. Keep the key on the host. Use an existing trusted SSH connection or
+the host console to read the fingerprint, expiry and covered addresses.
+
+```bash
+docker exec server-dashboard-gateway openssl x509 -in /var/lib/helix-tls/identity/cert.pem -noout -sha256 -fingerprint -dates -ext subjectAltName
+```
+
+1. Compare the SHA-256 fingerprint to the installer output or trusted server
+   console. Make sure the address you use is listed on the certificate.
+2. Retrieve only the public certificate over trusted SSH, replacing `my-host`
+   with your host. The command below runs on a client in a POSIX shell.
+   ```bash
+   ssh my-host 'docker exec server-dashboard-gateway cat /var/lib/helix-tls/identity/cert.pem' > helix.pem
+   openssl x509 -in helix.pem -noout -sha256 -fingerprint
+   ```
+3. Compare again before trusting that exact certificate in your browser or
+   current user trust store. For scripts, use a dedicated trust file where
+   supported, for example `curl --cacert helix.pem https://192.0.2.10:3100/healthz`.
+   The health check returns `204` and an empty body.
+4. Repeat on each client. If a fingerprint differs unexpectedly, stop and
+   investigate. Never turn off certificate checks to get past a warning.
+
+The certificate lasts 825 days. The `gateway-tls` Docker volume preserves it
+across container replacements. Keep that volume private and separate from
+the dashboard database. Helix does not silently replace a damaged or expired
+identity. Before expiry or a change to a gateway address, plan a
+[certificate rotation](https://github.com/Riqqqque/Helix/blob/main/docs/CONTAINER-DEPLOYMENT.md#upgrading-and-renewing)
+and update client trust.
 
 ## Before an upgrade
 
@@ -212,6 +244,13 @@ address.
    After the upgrade compare the same directories, Home layouts, shortcuts
    and server states. If they differ, stop making changes and investigate
    the configured mounts before restoring anything.
+
+When upgrading from HTTP, save drafts first. The gateway converts saved
+browser origins to HTTPS at startup without rewriting the old environment
+file. Open the HTTPS address on the same port, verify the certificate and
+sign in again. Old browser-local settings can remain tied to the old origin.
+Update scripts and bookmarks before use. Only eligible GET and HEAD page
+requests redirect. The gateway refuses cleartext API requests.
 
 ## Check, repair, and upgrade
 
@@ -350,10 +389,10 @@ The installer writes `/opt/helix/helix.env` and passes it to Compose with
 | `HELIX_BROKER_GID` | GID of `helix-broker` | Added to the dashboard so it can reach the broker socket |
 | `HELIX_TERMINAL_GID` | GID of `helix-terminal` | Added to the dashboard so it can reach the terminal socket |
 | `HELIX_GATEWAY_HOST` | same as the address | The only Host header the gateway accepts |
-| `HELIX_BROWSER_ORIGIN` | `http://<address>:<port>` | The only Origin allowed to send POST, PUT, and DELETE |
+| `HELIX_BROWSER_ORIGIN` | `https://<address>:<port>` | The only Origin allowed to send POST, PUT, and DELETE |
 | `HELIX_ALLOWED_CLIENT_CIDR` | detected or `--cidr` | Client addresses allowed through the gateway |
 | `HELIX_SECONDARY_GATEWAY_HOST` | `unused.invalid` | Second accepted Host. Inert by default |
-| `HELIX_SECONDARY_BROWSER_ORIGIN` | `http://unused.invalid` | Second accepted Origin. Inert by default |
+| `HELIX_SECONDARY_BROWSER_ORIGIN` | `https://unused.invalid` | Second accepted Origin. Inert by default |
 | `HELIX_SECONDARY_ALLOWED_CLIENT_CIDR` | `192.0.2.254/32` | Second client range. Inert by default |
 | `HELIX_DATA_DIR` | `/srv/helix/dashboard/data` | Host folder mounted as the dashboard's data folder |
 | `HELIX_BACKUP_DIR` | `/srv/helix/dashboard/backups` | Host folder mounted for state snapshots |
@@ -371,8 +410,9 @@ Origin, and client range, for an already configured private route such as
 Tailscale Serve. The dashboard still listens only on `HELIX_LAN_BIND_ADDRESS`.
 Edit `/opt/helix/helix.env`, then re-run the installer without
 `--reconfigure` so the gateway is recreated with the new values. Do not trust the whole `100.64.0.0/10` range because one device uses
-Tailscale. This route becomes part of your security boundary, so review it
-yourself.
+Tailscale. Check the certificate includes the second address. If it was
+added later, rotate the certificate before using it. This route becomes
+part of your security boundary, so review it yourself.
 
 ### Dashboard: `helix.toml`
 
@@ -585,7 +625,7 @@ from the `HELIX_*` gateway keys at start. Change the keys, not the template.
 | Client address | `127.0.0.1`, `HELIX_ALLOWED_CLIENT_CIDR`, `HELIX_SECONDARY_ALLOWED_CLIENT_CIDR` | `403 Forbidden` |
 | Origin on POST, PUT, DELETE | `HELIX_BROWSER_ORIGIN` or `HELIX_SECONDARY_BROWSER_ORIGIN` | `403 Forbidden` |
 | Methods | GET, HEAD, POST, PUT, DELETE (terminal: GET only) | `403 Forbidden` |
-| Request body | at most 6 MB (`client_max_body_size 6m`) | `413` |
+| Request body | at most 12 MiB (`client_max_body_size 12m`) | `413` |
 | Client body and header timeouts | 10 seconds each | |
 | Keep-alive | 30 seconds | |
 | Upstream read and send | 15 seconds (terminal WebSocket: 8 hours read) | `504` |

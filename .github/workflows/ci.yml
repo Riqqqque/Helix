@@ -236,6 +236,13 @@ jobs:
       - name: Audit dependencies
         run: npm audit --audit-level=moderate
 
+      - name: Test simulated Minecraft players on loopback
+        working-directory: deploy/benchmark
+        run: |
+          npm ci --ignore-scripts --no-fund
+          npm audit --audit-level=moderate
+          npm test
+
   linux-package:
     name: Ubuntu systemd package lifecycle
     runs-on: ubuntu-24.04

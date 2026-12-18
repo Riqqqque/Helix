@@ -18,7 +18,7 @@ For login-based access, error shapes in general, and the Python client, see
 | Method | Path | Use |
 | --- | --- | --- |
 | `POST` | `/api/v1/automation/server` | Run one operation. The JSON body names it |
-| `GET` | `/api/v1/automation/jobs` | List the last 256 jobs this token started |
+| `GET` | `/api/v1/automation/jobs` | List up to 256 job links for this token, retaining pending creations |
 | `GET` | `/api/v1/automation/jobs/{job_id}/wait?timeout_seconds=N` | Wait up to 12 seconds for one of this token's jobs to finish |
 
 Every request sends:
@@ -64,7 +64,7 @@ operations return a job instead:
    current password and account.
 3. The token's rate limit: 600 requests per minute.
 4. The body parses as a known operation.
-5. The server is on the token and the token has the operation's permission. For
+5. The token grants the operation and lists any existing target server. For
    a transfer, both servers must be on the token.
 6. The decision is written to the audit log.
 7. Helix runs the operation and writes the result to the audit log. If the
@@ -75,7 +75,7 @@ your connection drops.
 
 ## Operations
 
-`instance_id` is required for every operation except `job_status`.
+`instance_id` is required for existing-server operations. Provisioning and job polling have separate inputs.
 
 ### Server information and logs
 
@@ -325,18 +325,83 @@ JAR replaces the target JAR that declares the same name; set
 | --- | --- | --- | --- |
 | `job_status` | none beyond owning the job | `job_id` | Only jobs this token started, on a server still on the token |
 
+## Create a server
+
+Enable **Create servers** explicitly. Even **Full access** alone cannot provision a server. The token can start with an empty server list. Add `view` to inspect the server after creation, or grant only the other actions your tool needs. Creating an instance allocates disk space, downloads software and starts a game. Give this permission only to trusted automation.
+
+Submit once to `POST /api/v1/automation/server`. Use the same `spec` fields as the dashboard. The following example keeps the port on the Docker host and allows local test clients without account verification. Only set `eula_accepted` to true after accepting the Minecraft EULA. The sample is intentionally blocked until then.
+
+```json
+{
+  "operation": "create_minecraft",
+  "spec": {
+    "name": "Local test",
+    "software": "vanilla",
+    "version": "1.21.1",
+    "memory_mb": 2048,
+    "max_players": 4,
+    "level_seed": "8446",
+    "online_mode": false,
+    "network_exposure": "loopback",
+    "start_on_boot": false,
+    "eula_accepted": false
+  }
+}
+```
+
+Java servers and modpacks accept a fixed seed as a string. Keep `online_mode` true for normal play. False requires `loopback`. Port access from a different machine requires a tunnel. Public provisioning also requires `network` or `all`.
+
+| Operation | Spec |
+| --- | --- |
+| `create_minecraft` | `MinecraftCreateSpec` |
+| `create_minecraft_modpack` | `MinecraftModpackCreateSpec` |
+| `create_vrising`, `create_valheim`, `create_palworld`, `create_terraria` | Matching dashboard spec |
+| `create_game` | `GameCreateSpec` plus a top-level `game` such as `project_zomboid`, `rust` or `factorio` |
+
+Use `list_minecraft_versions` with `software`, `minecraft_modpack_search` with `provider`, `query`, `offset` and `limit`, or `minecraft_modpack_project` with `provider` and `project_id`. Prefer a tracked pack with `provider`, `project_id` and `version_id`. CurseForge resolves the matching server archive.
+
+For a local import, the Python token client streams `upload_creation_file(path)` and returns an opaque reference. For a ZIP, send it as `spec.client_import.source_path` alongside exact `minecraft_version`, `loader` and `loader_version` in `client_import`. Omit the catalog IDs and provider. For a custom server JAR, use `spec.custom_jar.source_path` alongside `java_version`. Never pass a host path. Only the token that uploaded an artifact can select it.
+
+Direct upload operations use the same endpoint and token. Send `begin_file_upload` with `target.kind` of `client_pack` or `custom_jar`, `name` and `expected_size`. Send sequential `write_file_upload_chunk` calls with `upload_id`, `purpose`, byte `offset` and `data_base64`, respecting the returned `max_chunk_bytes`. Send `finish_file_upload` or `abort_file_upload` with `upload_id` and `purpose`. Finish returns the opaque reference as `path`. The Python client waits at most twice for 60 seconds if Helix explicitly rejects an upload step with `429 token_rate_limited` before dispatch. It never retries ambiguous writes or creates.
+
+Poll the returned job through `job_status` or the wait endpoint. Reading a successful result adds `result.instance_id` to that token's scope. Failed jobs add nothing. The token can hold up to 64 servers. Wait for completion before submitting the next create. If the connection drops, inspect `GET /api/v1/automation/jobs` before retrying. The `@create` marker reserves a slot until a successful result is attached or a failed result is read. Failed creations show `@failed`. Use a fresh token if you reach 64 server IDs, including earlier benchmarks.
+
+### Temporary Minecraft benchmarks
+
+For a repeatable local test, grant `create`, `benchmark` and `view` on a token with an empty server list. Neither `all` nor `create` alone permits simulated player load. The server must be a fresh loopback Java benchmark. Use a fixed seed, the same software build and the same game settings in every run.
+
+Set `benchmark_minutes` to 5–180, `network_exposure` to `loopback`, `online_mode` to false and `start_on_boot` to false in the creation spec. The minute sweep moves an expired benchmark to **Removed servers** when idle. Keep time for installation, warm-up and the load job. Never rely on a benchmark instance for permanent data.
+
+| Operation | Permission | Request and result |
+| --- | --- | --- |
+| `server_tick_metrics` | `view` | Send `instance_id` for a fresh sample. Record `sampled_at_unix_ms`, `source`, `tps` and `mspt`. Treat missing measurements as unavailable. |
+| `server_player_load` | `benchmark` | Send `instance_id`, `players` from 1 to 16 within the server slot limit and `duration_seconds` from 10 to 300. Wait for the returned job. |
+
+Leave at least 110 seconds beyond the requested duration for connection and cleanup. The client image builds on first use. Simulated players walk, jump and pause. A matching Java protocol, free player slots and compatible login rules are required. Packs that require client mods can reject them. The job verifies all players joined and stayed connected, then returns the load counts, baseline and samples from the active interval. Check each metric's source and window since server-reported values can use rolling averages.
+
+The Python client accepts a Minecraft creation `spec` including your own EULA decision. For a catalog modpack supply its matching spec and use `modpack=True`. This example measures a fixed interval of synthetic activity. Record comparable runs separately and check the load result before drawing conclusions about real players.
+
+```python
+job = client.create_benchmark(spec, minutes=30)
+server = client.wait_for_job(job["job_id"], timeout=1200)["result"]["instance_id"]
+baseline = client.tick_metrics(server)
+run = client.player_load(server, players=4, duration_seconds=60)
+report = client.wait_for_job(run["job_id"], timeout=900)["result"]
+samples = report["samples"]
+activity = report["load"]
+```
+
 ### Not available to tokens
 
-Tokens cannot create servers, list all servers, restore or purge removed
+Tokens cannot list all servers, restore or purge removed
 servers, change port pools, run migrations, use storage, network, package,
 Docker, hook, terminal, machine or Strand routes, or manage tokens. These
 requests are refused with `403 authorization_denied` and logged as
 `api_token.unsupported`.
 
-Operations other than `server_action` and `server_capabilities` work only on
-Helix-managed servers. On
-an imported AMP server they fail with *deep management is available only for
-Helix-owned servers*.
+For an existing imported AMP server, use `server_action` or
+`server_capabilities`. Deep management operations require a Helix-owned
+server.
 
 ## Server files
 
@@ -644,7 +709,8 @@ the job every half second. Four waits can be in progress at once.
 > answered it with `403 authorization_denied`; poll with `job_status` on that
 > version.
 
-`GET /api/v1/automation/jobs` lists the last 256 jobs started with this token:
+`GET /api/v1/automation/jobs` lists up to 256 jobs started with this token.
+Pending server creations take priority when this list fills.
 
 ```json
 {"jobs": [{"job_id": "0b9a6c7e-…", "server_id": "helix:EXACT-UUID"}]}
@@ -655,7 +721,16 @@ logged as `api_token.unsupported`. Job links survive dashboard restarts, and
 job records survive broker restarts; a job that was running when the broker
 stopped is reported as `failed` with the stage it reached.
 
-Revoking or rotating a token does not cancel its jobs.
+If a server creation drops out of regular broker history before you collect
+it, look for `@create` in your token's job list. Use `job_status` or the wait
+endpoint with that original job ID. A private receipt preserves the outcome
+across broker restarts. A successful receipt supplies `result.instance_id`,
+which Helix adds to the requesting token's scope. Save that ID. Once the
+outcome has been collected, its receipt can be reclaimed. These receipts do
+not recover jobs already lost before upgrading.
+
+Revoking or rotating a token does not cancel its jobs. An expired, revoked or
+replaced credential cannot read a delayed result.
 
 ## Errors
 
@@ -805,7 +880,9 @@ Python example.
 ### Python
 
 Uses the `requests` package. `trust_env = False` stops `requests` from using
-proxy settings and `.netrc` credentials from the environment.
+proxy settings and `.netrc` credentials from the environment. Set
+`HELIX_CERT_FILE` to the path of the verified public PEM certificate.
+The example passes it directly to Requests.
 
 ```python
 import base64
@@ -823,6 +900,7 @@ DIRECT_LIMIT = 3 * 1024 * 1024
 
 http = requests.Session()
 http.trust_env = False
+http.verify = os.environ["HELIX_CERT_FILE"]
 http.headers["Authorization"] = "Bearer " + os.environ["HELIX_SERVER_TOKEN"]
 
 
@@ -925,14 +1003,14 @@ very large files, read and hash in chunks instead.
 
 The [reference client](https://github.com/Riqqqque/Helix/blob/main/examples/integrations/helix_client.py)
 uses only the standard library and handles hashing, chunking and safe upload
-retries. For tokens it allows plain HTTP only on loopback, so use HTTPS or an
-SSH tunnel.
+retries. Use the gateway's HTTPS address and configure Python's trust store
+with the verified certificate.
 
 ```python
 import os
 from helix_client import HelixTokenClient
 
-client = HelixTokenClient("http://127.0.0.1:3100", os.environ["HELIX_SERVER_TOKEN"])
+client = HelixTokenClient(os.environ["HELIX_URL"], os.environ["HELIX_SERVER_TOKEN"])
 server = "helix:EXACT-UUID"
 try:
     # Pass expected_revision=... to replace an existing file on purpose.

@@ -33,8 +33,29 @@ map "$http_origin" $helix_terminal_origin_allowed {
     "${HELIX_SECONDARY_BROWSER_ORIGIN}" 1;
 }
 
+map $host $helix_redirect_origin {
+    default "";
+    "${HELIX_GATEWAY_HOST}" "${HELIX_BROWSER_ORIGIN}";
+    "${HELIX_SECONDARY_GATEWAY_HOST}" "${HELIX_SECONDARY_BROWSER_ORIGIN}";
+}
+
 server {
-    listen 3000;
+    listen 3000 ssl;
+    ssl_certificate /var/lib/helix-tls/identity/cert.pem;
+    ssl_certificate_key /var/lib/helix-tls/identity/key.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:helix:1m;
+    ssl_session_tickets off;
+    error_page 497 = @https_only;
+
+    # Never forward a cleartext write, bearer call or untrusted Host.
+    location @https_only {
+        if ($helix_redirect_origin = "") { return 421; }
+        if ($request_method !~ ^(GET|HEAD)$) { return 400; }
+        if ($http_authorization != "") { return 400; }
+        if ($uri ~ ^/api/) { return 400; }
+        return 307 $helix_redirect_origin$request_uri;
+    }
     server_name ${HELIX_GATEWAY_HOST} ${HELIX_SECONDARY_GATEWAY_HOST};
     server_tokens off;
 
@@ -92,8 +113,8 @@ server {
         proxy_set_header X-Forwarded-Proto "";
         proxy_set_header X-Real-IP "";
 
-        proxy_cookie_flags helix_session httponly samesite=strict;
-        proxy_cookie_flags helix_terminal_ticket httponly samesite=strict;
+        proxy_cookie_flags helix_session secure httponly samesite=strict;
+        proxy_cookie_flags helix_terminal_ticket secure httponly samesite=strict;
 
         proxy_hide_header Referrer-Policy;
         proxy_hide_header X-Content-Type-Options;
@@ -132,7 +153,8 @@ server {
         proxy_set_header X-Forwarded-Proto "";
         proxy_set_header X-Real-IP "";
 
-        proxy_cookie_flags helix_session httponly samesite=strict;
+        proxy_cookie_flags helix_session secure httponly samesite=strict;
+        proxy_cookie_flags helix_terminal_ticket secure httponly samesite=strict;
 
         proxy_hide_header Referrer-Policy;
         proxy_hide_header X-Content-Type-Options;

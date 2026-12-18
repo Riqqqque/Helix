@@ -1,4 +1,6 @@
 import type { ComponentChildren } from "preact";
+import { memo } from "preact/compat";
+import { createPoll, pollWhenVisible } from "./polling";
 import { useMemo,
   useCallback,
   useEffect,
@@ -84,7 +86,7 @@ import {
   ProgressBar,
   toneForPercent,
 } from "./dashboard-ui";
-import { FileManager } from "./file-manager";
+import { ServerFiles, PlayerAnalyticsPanel, ServerTransferCard } from "./server-tool-route";
 import {
   droppedTransferFiles,
   MAX_CUSTOM_JAR_UPLOAD_BYTES,
@@ -98,7 +100,6 @@ import {
   formatTimestamp,
 } from "./format";
 import { ServerReadySummary } from "./server-ready";
-import { ServerTransferCard } from "./server-transfer";
 import { ServerRuntimeControls, runtimeSoftware } from "./server-runtime";
 import { ValheimPanelRoute as ValheimPanel, ValheimFieldsRoute as ValheimSettingsFields } from "./valheim-route";
 import { defaultValheimSettings } from "./valheim-api";
@@ -123,7 +124,6 @@ import { JobMeter } from "./job-meter";
 import { useJobPolling, type JobPollingController } from "./job-polling";
 import { ConsoleText, isHelixStatusCheckLine } from "./console-format";
 import { MemoryInput } from "./memory-input";
-import { PlayerAnalyticsPanel } from "./player-analytics";
 import {
   getNetworkInventory,
   type GamePortMapping,
@@ -134,10 +134,15 @@ import {
   createMinecraftModpack,
   getModpackProject,
   parseMinecraftModpackCreateResult,
+  type MinecraftModpackCreateInput,
   type MinecraftModpackCreateResult,
   type ModpackVersion,
   type ModpackSelection,
 } from "./modpack-api";
+import { ClientReview, useClientReview, ZipRelease } from "./client-review";
+import { hasClientPins, localImportAllowed, type ClientPack } from "./client-pack";
+import { BenchmarkExpiry, MinecraftBenchmark } from "./minecraft-benchmark";
+import { ModpackReport } from "./modpack-report";
 import { ModpackRoute, preloadModpackPicker } from "./modpack-route";
 import {
   getManagedGamePortPolicy,
@@ -175,9 +180,9 @@ import {
 } from "./container-resources";
 import { ServerArtwork, ServerIconDialog } from "./server-artwork";
 import {
-  consoleHistoryEntryKey,
   getServerLogHistory,
-  mergeLatestConsoleHistory,
+  followConsoleTail,
+  type HistoryWindow,
   prependOlderConsoleHistory,
   type ConsoleHistoryEntry,
   type ConsoleHistoryPage,
@@ -976,6 +981,41 @@ function CpuCapField({
   );
 }
 
+type Access = MinecraftCreateInput["network_exposure"];
+
+export function levelSeedError(seed: string): string | null {
+  if (!seed) return null;
+  if (seed.length > 64 || seed !== seed.trim() || /[^ -~]|\\/u.test(seed)) {
+    return "Use up to 64 printable ASCII characters without backslashes or surrounding spaces.";
+  }
+  if (/^[+-]?[0-9]+$/u.test(seed)) {
+    const value = BigInt(seed);
+    if (BigInt.asIntN(64, value) !== value) return "Numeric seeds must fit a signed 64-bit integer.";
+  }
+  return null;
+}
+
+function AccessField({ value, onChange, kind, canManageNetwork, disabled = false }: {
+  value: Access;
+  onChange: (next: Access) => void;
+  kind: NativeGameKind | "pumpkin";
+  canManageNetwork: boolean;
+  disabled?: boolean;
+}) {
+  return <label class="field field--wide">
+    <span>Player access</span>
+    <select disabled={disabled} value={value} onChange={e => onChange(e.currentTarget.value as Access)}>
+      <option value="private">Private / LAN</option>
+      <option value="loopback">Host only · loopback</option>
+      <option value="public" disabled={!canManageNetwork}>Prepare host firewall</option>
+    </select>
+    <small>{value === "loopback"
+      ? "Bind ports to 127.0.0.1 on the server host. LAN, router forwarding and public listings stay off."
+      : value === "public" ? publicAccessCopy(kind, canManageNetwork).detail
+      : "Publish game ports without changing the host firewall. Existing network rules still apply."}</small>
+  </label>;
+}
+
 function publicAccessCopy(
   kind: NativeGameKind | "pumpkin", canManageNetwork: boolean,
 ): { title: string; detail: string } {
@@ -1334,7 +1374,15 @@ function CreateServerDialog({
   const [software, setSoftware] = useState<MinecraftSoftware>("paper");
   const [pumpkinBedrockPort, setPumpkinBedrockPort] = useState("");
   const [version, setVersion] = useState("latest");
+  const [importing, setImporting] = useState(false);
+  const [clientPack, setClientPack] = useState<ClientPack | null>(null);
   const [modpack, setModpack] = useState<ModpackSelection | null>(null);
+  const [seed, setSeed] = useState("");
+  const [offline, setOffline] = useState(false);
+  const [temporary, setTemporary] = useState(false);
+  const [minutes, setMinutes] = useState(30);
+  const java = mode !== "software" || !isNativeMinecraft(software);
+  const seedError = java ? levelSeedError(seed) : null;
   const [customJarPath, setCustomJarPath] = useState("");
   const [customBrowserOpen, setCustomBrowserOpen] = useState(false);
   const [customJavaVersion, setCustomJavaVersion] = useState<17 | 21 | 25>(21);
@@ -1345,7 +1393,8 @@ function CreateServerDialog({
   const [port, setPort] = useState(() => nextMinecraftPort(servers));
   const [portMode, setPortMode] = useState<"automatic" | "manual">("automatic");
   const [portPolicy, setPortPolicy] = useState<GamePortPolicy | null>(null);
-  const [publicAccess, setPublicAccess] = useState(false);
+  const [access, setAccess] = useState<Access | null>(null);
+  const loopback = access === "loopback";
   const [startOnBoot, setStartOnBoot] = useState(true);
   const [eula, setEula] = useState(false);
   const [job, setJob] = useState<BrokerJob | null>(null);
@@ -1440,7 +1489,7 @@ function CreateServerDialog({
       .then((policy) => {
         setPortPolicy(policy);
         if (policy.nextAvailablePort !== null) setPort(policy.nextAvailablePort);
-        setPublicAccess(canManageNetwork && policy.autoForwardOnCreate);
+        setAccess(current => current ?? (canManageNetwork && policy.autoForwardOnCreate ? "public" : "private"));
       })
       .catch((requestError: unknown) => {
         if (controller.signal.aborted) return;
@@ -1475,10 +1524,22 @@ function CreateServerDialog({
     /\.jar$/iu.test(customJarPath.trim()) &&
     version.trim().length > 0 &&
     version.trim().toLowerCase() !== "latest";
+  const local = mode === "modpack" && importing;
+  const readyPack = clientPack && localImportAllowed(clientPack) && hasClientPins(clientPack) && readiness?.supportedMinecraftSoftware.some(id => id === clientPack.loader) ? clientPack : null;
+  const review = useClientReview(local ? readyPack : null, csrfToken, onSessionExpired);
+  const benchmark = java && loopback && offline && temporary;
+  const validLifetime = Number.isInteger(minutes) && minutes >= 5 && minutes <= 180;
+  const worldOptions = {
+    ...(benchmark ? { benchmark_minutes: minutes } : {}),
+    ...(java && seed ? { level_seed: seed } : {}),
+    ...(java && loopback && offline ? { online_mode: false } : {}),
+  };
   const canReview =
+    (!benchmark || validLifetime) &&
+    seedError === null &&
     name.trim().length >= 2 &&
     (mode === "modpack"
-      ? loaderReady && modpack !== null
+      ? loaderReady && (local ? readyPack !== null : modpack !== null)
       : mode === "custom"
         ? customInputReady
         : softwareReady && version.trim().length > 0) &&
@@ -1530,20 +1591,30 @@ function CreateServerDialog({
     setError(null);
     try {
       if (mode === "modpack") {
-        if (modpack === null || !loaderReady)
-          throw new Error("Choose an installable modpack release first.");
+        let source: Pick<MinecraftModpackCreateInput, "project_id" | "version_id" | "client_import" | "provider">;
+        if (local && readyPack) {
+          if (!review.approved || !review.selection || !hasClientPins(readyPack)) throw new Error("Review the files before creating the server.");
+          source = {
+            project_id: "", version_id: "",
+            client_import: {
+              source_path: review.selection.source, review_id: review.selection.report.id,
+              minecraft_version: readyPack.minecraft, loader: readyPack.loader, loader_version: readyPack.version,
+            },
+          };
+        } else if (!local && modpack) {
+          source = { project_id: modpack.projectId, version_id: modpack.versionId, provider: modpack.provider };
+        } else throw new Error("Choose an installable modpack first.");
         const result = await createMinecraftModpack(
           {
             name: name.trim(),
             memory_mb: memory,
             max_players: players,
             ...(portMode === "manual" ? { game_port: port } : {}),
-            network_exposure: publicAccess ? "public" : "private",
-            start_on_boot: startOnBoot,
+            network_exposure: access ?? "private",
+            start_on_boot: !benchmark && startOnBoot,
             eula_accepted: eula,
-            project_id: modpack.projectId,
-            version_id: modpack.versionId,
-            provider: modpack.provider,
+            ...source,
+            ...worldOptions,
             ...cpuMillisFields(cpuMillis),
           },
           csrfToken,
@@ -1573,11 +1644,12 @@ function CreateServerDialog({
           name: name.trim(),
           software: mode === "custom" ? "custom" : software,
           version: version.trim(),
+          ...worldOptions,
           memory_mb: memory,
           max_players: players,
           ...(portMode === "manual" ? { game_port: port } : {}),
-          network_exposure: publicAccess ? "public" : "private",
-          start_on_boot: startOnBoot,
+          network_exposure: access ?? "private",
+          start_on_boot: !benchmark && startOnBoot,
           eula_accepted: eula,
           ...(mode === "custom" ? {
             custom_jar: {
@@ -1636,9 +1708,11 @@ function CreateServerDialog({
           elapsed={formatDuration(Math.max(0, Math.floor((job.updatedAtUnixMs - job.createdAtUnixMs) / 1000)))}
           pack={modpackResult === null ? null : `${modpackResult.projectTitle} ${modpackResult.versionNumber}`}
           runtime={modpackResult === null ? software : `Minecraft ${modpackResult.minecraftVersion} · ${modpackLoaderName(modpackResult.loader)} ${modpackResult.loaderVersion}`}
-          hostRequested={publicAccess} firewallState={typeof networkResult?.firewall_state === "string" ? networkResult.firewall_state : null}
-          hostError={publicSetupError} pumpkin={software === "pumpkin"}
+          loopback={loopback} hostRequested={access === "public"} firewallState={typeof networkResult?.firewall_state === "string" ? networkResult.firewall_state : null}
+          hostError={publicSetupError} pumpkin={mode === "software" && software === "pumpkin"}
           bedrockPort={typeof resultRecord?.query_port === "number" ? resultRecord.query_port : undefined} />
+        {typeof resultRecord?.benchmark_expires_at_unix_ms === "number" && <BenchmarkExpiry expires={resultRecord.benchmark_expires_at_unix_ms} />}
+        <ModpackReport value={resultRecord?.modpack} />
         <div class="dialog-actions"><button class="button button--primary" type="button" onClick={onClose}>Done</button></div>
       </Dialog>;
     }
@@ -1658,7 +1732,8 @@ function CreateServerDialog({
           copy={
             active
               ? mode === "modpack"
-                ? `Helix is validating the ${modpackCatalogName(modpack?.provider ?? "modrinth")} release, preparing its dedicated-server files, and starting the pinned ${modpackLoaderName(modpack?.loaders[0] ?? "Minecraft")} runtime.`
+                ? local ? "Helix is checking the uploaded files and starting your server with the selected loader."
+                : `Helix is validating the ${modpackCatalogName(modpack?.provider ?? "modrinth")} release, preparing its dedicated-server files, and starting the pinned ${modpackLoaderName(modpack?.loaders[0] ?? "Minecraft")} runtime.`
                 : "Helix is downloading a verified build, creating the workload, and starting Minecraft."
               : parseAmpPortClaim(job.error ?? "") !== null
                   ? "That port is still held by AMP."
@@ -1989,11 +2064,25 @@ function CreateServerDialog({
                 <ModpackRoute
                   csrfToken={csrfToken}
                   selection={modpack}
+                  supported={readiness?.supportedMinecraftSoftware ?? []}
+                  importing={importing}
+                  onImporting={setImporting}
+                  pack={clientPack}
+                  onPack={next => {
+                    setClientPack(next);
+                    if (next?.loader && !memoryManuallyChanged) setMemory(recommendedModpackMemoryMb([next.loader], availableMemoryBytes));
+                  }}
                   onSelectionChange={selectModpack}
                   onSessionExpired={onSessionExpired}
                 />
               </>
             )}
+            {java && <label class="field field--wide">
+              <span>World seed · optional</span>
+              <input type="text" placeholder="Random" value={seed} aria-invalid={seedError !== null}
+                onInput={event => setSeed(event.currentTarget.value)} />
+              <small role={seedError ? "alert" : undefined}>{seedError ?? "Enter a number or text to reproduce world generation."}</small>
+            </label>}
             <fieldset class="port-choice field--wide">
               <legend>Game port</legend>
               <label class={portMode === "automatic" ? "is-selected" : ""}>
@@ -2048,7 +2137,7 @@ function CreateServerDialog({
                   setMemory(value);
                 }}
               />
-              {mode === "modpack" && modpack !== null && (
+              {mode === "modpack" && (local ? !!clientPack?.loader : modpack !== null) && (
                 <small>
                   {memoryManuallyChanged
                     ? "Helix will keep your choice. Large Forge and NeoForge packs can need more than 4 GiB."
@@ -2102,7 +2191,8 @@ function CreateServerDialog({
               <dt>Starting point</dt>
               <dd>
                 {mode === "modpack"
-                  ? `${modpack?.projectTitle ?? ""} ${modpack?.versionNumber ?? ""}`
+                  ? local && readyPack ? `Smart import · Minecraft ${readyPack.minecraft} · ${modpackLoaderName(readyPack.loader)} ${readyPack.version}`
+                  : `${modpack?.projectTitle ?? ""} ${modpack?.versionNumber ?? ""}`
                   : mode === "custom"
                     ? `Custom JAR · Minecraft ${version} · Java ${customJavaVersion}`
                     : `${minecraftCreateSoftwareOptions.find((option) => option.id === software)?.name ?? software} ${version}`}
@@ -2122,12 +2212,22 @@ function CreateServerDialog({
                   : `${port} · specific`}
               </dd>
             </div>
-            <div>
-              <dt>Player access</dt>
-              <dd>{publicAccess ? "Prepare host firewall" : "Private / LAN"}</dd>
-            </div>
+            {java && seed && <div><dt>World seed</dt><dd style={{ overflowWrap: "anywhere" }}>{seed}</dd></div>}
           </dl>
-          {mode === "modpack" && modpack !== null && (
+          {local && readyPack && <div class="modpack-compatibility-note">
+            <Icon name="info" size={16} />
+            <span><strong>{readyPack.name} · {formatBytes(readyPack.bytes)}</strong>
+              {readyPack.zip ? "The entire ZIP goes to this host." : "Only selected mods and settings go to this host."} Mods run code on your server. Only import files you trust. This pack uses manual updates.
+            </span>
+          </div>}
+          {local && review.selection?.report.release && <ZipRelease review={review} csrfToken={csrfToken} locked={submitting}
+            onSessionExpired={onSessionExpired} onSelect={release => {
+              setImporting(false);
+              selectModpack(release);
+              setStep(1);
+            }} />}
+          {local && readyPack && <ClientReview review={review} pack={readyPack} locked={submitting} />}
+          {mode === "modpack" && !local && modpack !== null && (
             <div class="modpack-compatibility-note">
               <Icon name="info" size={16} />
               <span>
@@ -2156,7 +2256,8 @@ function CreateServerDialog({
             <input
               class="toggle-input"
               type="checkbox"
-              checked={startOnBoot}
+              checked={!benchmark && startOnBoot}
+              disabled={benchmark}
               onChange={(event) => setStartOnBoot(event.currentTarget.checked)}
             />
             <span>
@@ -2164,19 +2265,27 @@ function CreateServerDialog({
               <small>{START_WITH_HOST_CREATE_DETAIL}</small>
             </span>
           </label>
-          <label class={`check-row ${canManageNetwork ? "" : "is-disabled"}`}>
-            <input
-              class="toggle-input"
-              type="checkbox"
-              checked={publicAccess}
-              disabled={!canManageNetwork}
-              onChange={(event) => setPublicAccess(event.currentTarget.checked)}
-            />
-            <span>
-              <strong>{publicAccessCopy("minecraft", canManageNetwork).title}</strong>
-              <small>{publicAccessCopy(software === "pumpkin" && mode === "software" ? "pumpkin" : "minecraft", canManageNetwork).detail}</small>
+          <AccessField kind={software === "pumpkin" && mode === "software" ? "pumpkin" : "minecraft"}
+            canManageNetwork={canManageNetwork} value={access ?? "private"}
+            onChange={next => { setAccess(next); setOffline(false); setTemporary(false); }} />
+          {java && <label class={`check-row ${loopback ? "" : "is-disabled"}`}>
+            <input type="checkbox" class="toggle-input" checked={loopback && offline} disabled={!loopback}
+              onChange={event => { setOffline(event.currentTarget.checked); setTemporary(false); }} />
+            <span><strong>Allow offline test clients</strong>
+              <small>{loopback ? "Disables player authentication. Anyone who connects can impersonate another player. Use a disposable test world." : "Choose Host only to test without player authentication."}</small>
             </span>
-          </label>
+          </label>}
+          {java && loopback && offline && <label class="check-row">
+            <input type="checkbox" class="toggle-input" checked={temporary} onChange={event => setTemporary(event.currentTarget.checked)} />
+            <span><strong>Temporary benchmark server</strong>
+              <small>Disable host auto-start. Simulated players support Java 1.20–1.21.11 and 26.1–26.1.2. At expiry Helix stops this server and moves it to Removed servers.</small>
+            </span>
+          </label>}
+          {benchmark && <label class="field">
+            <span>Lifetime after startup (minutes)</span>
+            <input type="number" min={5} max={180} value={minutes} aria-invalid={!validLifetime} onInput={event => setMinutes(event.currentTarget.valueAsNumber)} />
+            <small>{validLifetime ? "Allow time for the first player simulation to prepare its client." : "Choose a whole number from 5 to 180."}</small>
+          </label>}
           <label class="check-row">
             <input
               type="checkbox"
@@ -2201,7 +2310,8 @@ function CreateServerDialog({
             <Icon name="activity" />
             <span>
               {mode === "modpack"
-                ? `Only opaque ${modpackCatalogName(modpack?.provider ?? "modrinth")} project and version IDs leave the browser. The broker re-resolves ${modpackCatalogName(modpack?.provider ?? "modrinth")} metadata, pins a supported loader, and refuses client-only files, unsafe archive paths, and unverified downloads.`
+                ? local ? "After approval Helix tests startup in isolation. Your originals stay on this device. Compatibility checks cannot detect malicious mods."
+                : `Only opaque ${modpackCatalogName(modpack?.provider ?? "modrinth")} project and version IDs leave the browser. The broker re-resolves ${modpackCatalogName(modpack?.provider ?? "modrinth")} metadata, pins a supported loader, and refuses client-only files, unsafe archive paths, and unverified downloads.`
                 : mode === "custom"
                   ? "Helix will import a private copy, pin its SHA-256 and Java runtime, isolate it as an unprivileged container, reserve the ports, write the Minecraft configuration, and start it. Your source file is never modified."
                   : isNativeMinecraft(software)
@@ -2213,6 +2323,7 @@ function CreateServerDialog({
             <button
               class="button button--quiet"
               type="button"
+              disabled={submitting || review.progress !== null}
               onClick={() => setStep(1)}
             >
               Back
@@ -2220,7 +2331,7 @@ function CreateServerDialog({
             <button
               class="button button--primary"
               type="button"
-              disabled={!eula || submitting || !canReview}
+              disabled={!eula || submitting || !canReview || (local && !review.approved)}
               onClick={() => void submit()}
             >
               {submitting ? "Starting…" : "Create and start server"}
@@ -2410,6 +2521,7 @@ function ServerActionDialog({
             </>
           )}
         </div>
+        {updatingPack && <ModpackReport value={updateDetail} />}
         {canEscapeWithKill && killConfirm && (
           <div class="dialog-copy">
             <p>{serverActionDescription(server, "kill")}</p>
@@ -2782,6 +2894,13 @@ type NativeServerTab =
   | "marketplace"
   | "advanced";
 
+const preloadServerTool: Partial<Record<NativeServerTab, () => void>> = {
+  files: ServerFiles.preload,
+  players: PlayerAnalyticsPanel.preload,
+  advanced: ServerTransferCard.preload,
+  marketplace: preloadMarketplaceRoute,
+};
+
 const nativeServerTabs: ReadonlyArray<{
   id: NativeServerTab;
   label: string;
@@ -2813,6 +2932,76 @@ type ServerDrafts = {
   settings: Map<string, MinecraftSettings>;
 };
 
+const ConsoleRow = memo(function ConsoleRow({ entry, minecraft, clock }: {
+  entry: ConsoleHistoryEntry;
+  minecraft: boolean;
+  clock: Intl.DateTimeFormat;
+}) {
+  const date = entry.timestamp ?? entry.timestampUnixMs;
+  const parsed = date === null ? null : new Date(date);
+  const time = parsed && Number.isFinite(parsed.getTime()) ? clock.format(parsed) : entry.timestamp;
+  if (entry.kind === "boot")
+    return (
+      <div class="console-marker console-marker--boot">
+        <Icon name="restart" size={14} />
+        <span>
+          <strong>{minecraft ? "Minecraft boot" : "Server boot"}</strong>
+          <small>
+            {entry.bootStartedAt ?? time ?? "Recorded boot boundary"}
+          </small>
+        </span>
+      </div>
+    );
+  if (entry.kind === "command")
+    return (
+      <div class="console-marker console-marker--command">
+        <span>&gt;</span>
+        <code>{entry.text.replace(/^\[helix \d+\] > \/?/u, "")}</code>
+        {time !== null && <time>{time}</time>}
+      </div>
+    );
+  if (entry.kind === "command_response")
+    return (
+      <div class="console-marker console-marker--response">
+        <span>↳</span>
+        <pre><ConsoleText text={entry.text.replace(/^\[helix \d+\] < ?/u, "")} /></pre>
+        {time !== null && <time>{time}</time>}
+      </div>
+    );
+  const outputText =
+    entry.timestamp !== null && entry.text.startsWith(entry.timestamp)
+      ? entry.text.slice(entry.timestamp.length).trimStart()
+      : entry.text;
+  return (
+    <div class="console-output-line">
+      {time !== null && <time>{time}</time>}
+      <pre><ConsoleText text={outputText} /></pre>
+    </div>
+  );
+});
+
+const ConsoleRows = memo(function ConsoleRows({ entries, minecraft, hideStatusChecks }: {
+  entries: ConsoleHistoryEntry[];
+  minecraft: boolean;
+  hideStatusChecks: boolean;
+}) {
+  const clock = useMemo(() => new Intl.DateTimeFormat([], {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }), []);
+  const visible = minecraft && hideStatusChecks
+    ? entries.filter((entry) => entry.kind !== "output" || !isHelixStatusCheckLine(entry.text))
+    : entries;
+  if (visible.length === 0) return (
+    <div class="console-empty">
+      <strong>Only status checks on this page</strong>
+      <span>Turn off “Hide Helix status checks” to show them.</span>
+    </div>
+  );
+  return <>{visible.map((entry, index) => (
+    <ConsoleRow key={index} entry={entry} minecraft={minecraft} clock={clock} />
+  ))}</>;
+});
+
 export function ConsolePanel({
   drafts,
   detail,
@@ -2827,9 +3016,8 @@ export function ConsolePanel({
   onSessionExpired: () => void;
 }) {
   const [command, setCommand] = useState(() => drafts.commands.get(detail.id) ?? "");
-  const [entries, setEntries] = useState<ConsoleHistoryEntry[]>([]);
-  const [olderCursor, setOlderCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
+  const [{ entries, nextCursor: olderCursor }, setWindow] = useState<HistoryWindow>({ entries: [], nextCursor: null });
+  const hasMore = olderCursor !== null;
   const [retention, setRetention] = useState<ConsoleHistoryPage["retention"]>({
     maximumBytes: detail.consoleHistory.retentionBytes,
     files: detail.consoleHistory.retentionFiles,
@@ -2842,67 +3030,51 @@ export function ConsolePanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
-  const latestRequest = useRef<Promise<void> | null>(null);
+  const historyController = useRef<AbortController | null>(null);
   const consoleRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(true);
   const restoreScrollRef = useRef<{ height: number; top: number } | null>(null);
   const [atLatest, setAtLatest] = useState(true);
 
-  const loadLatest = useCallback(
-    async (initial = false, signal?: AbortSignal): Promise<void> => {
-      if (latestRequest.current !== null) await latestRequest.current;
-      const request = (async () => {
-        try {
-          const page = await getServerLogHistory(
-            detail.id,
-            csrfToken,
-            null,
-            200,
-            signal,
-          );
-          setEntries((current) =>
-            initial
-              ? page.entries
-              : mergeLatestConsoleHistory(current, page.entries),
-          );
-          if (initial) {
-            setOlderCursor(page.nextCursor);
-            setHasMore(page.hasMore);
-          }
-          setRetention(page.retention);
-          setError(null);
-        } catch (requestError) {
-          if (signal?.aborted !== true) {
-            if (isSessionError(requestError)) onSessionExpired();
-            else setError(describeError(requestError));
-          }
-        } finally {
-          if (initial) setLoadingHistory(false);
-        }
-      })();
-      latestRequest.current = request;
-      await request;
-      if (latestRequest.current === request) latestRequest.current = null;
-    },
-    [csrfToken, detail.id, onSessionExpired],
-  );
+  const history = useMemo(() => {
+    return createPoll(
+      (signal) => getServerLogHistory(detail.id, csrfToken, null, 200, signal),
+      (page) => {
+        if (!followLatestRef.current) return;
+        setWindow((current) => followConsoleTail(current, page));
+        setRetention((current) => current.files === page.retention.files &&
+          current.maximumBytes === page.retention.maximumBytes ? current : page.retention);
+        setError(null);
+        setLoadingHistory(false);
+      },
+      (requestError) => {
+        if (isSessionError(requestError)) onSessionExpired();
+        else setError(describeError(requestError));
+        setLoadingHistory(false);
+      },
+    );
+  }, [csrfToken, detail.id, onSessionExpired]);
 
   useEffect(() => {
     const controller = new AbortController();
-    setEntries([]);
-    setOlderCursor(null);
-    setHasMore(false);
+    historyController.current = controller;
+    followLatestRef.current = true;
+    setAtLatest(true);
+    setWindow({ entries: [], nextCursor: null });
     setLoadingHistory(true);
-    void loadLatest(true, controller.signal);
-    return () => controller.abort();
-  }, [detail.id, loadLatest]);
+    setLoadingOlder(false);
+    void history.tick();
+    return () => {
+      controller.abort();
+      history.stop();
+    };
+  }, [history]);
   useEffect(() => {
-    if (!live) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") void loadLatest();
-    }, 2_000);
-    return () => window.clearInterval(timer);
-  }, [live, loadLatest]);
+    if (live && atLatest && !loadingOlder) {
+      void history.tick();
+      return pollWhenVisible(history.tick, 2_000);
+    }
+  }, [live, atLatest, history, loadingOlder]);
 
   useLayoutEffect(() => {
     const screen = consoleRef.current;
@@ -2917,10 +3089,11 @@ export function ConsolePanel({
       screen.scrollTop = screen.scrollHeight;
       setAtLatest(true);
     }
-  }, [entries, loadingHistory]);
+  }, [entries, loadingHistory, hideStatusChecks]);
 
   const loadOlder = async (): Promise<void> => {
-    if (olderCursor === null || loadingOlder) return;
+    const signal = historyController.current?.signal;
+    if (olderCursor === null || loadingOlder || !signal || signal.aborted) return;
     setLoadingOlder(true);
     setError(null);
     try {
@@ -2929,26 +3102,30 @@ export function ConsolePanel({
         csrfToken,
         olderCursor,
         200,
+        signal,
       );
+      if (signal.aborted) return;
       const screen = consoleRef.current;
       if (screen !== null)
         restoreScrollRef.current = {
           height: screen.scrollHeight,
-          top: screen.scrollTop,
+          // From the tail, show the end of the older page. Restoring the
+          // bottom would immediately resume polling and hide those entries.
+          top: followLatestRef.current ? -0.8 * screen.clientHeight : screen.scrollTop,
         };
       followLatestRef.current = false;
       setAtLatest(false);
-      setEntries((current) =>
-        prependOlderConsoleHistory(current, page.entries),
-      );
-      setOlderCursor(page.nextCursor);
-      setHasMore(page.hasMore);
+      setWindow((current) => current.nextCursor === olderCursor ? {
+        entries: prependOlderConsoleHistory(current.entries, page.entries),
+        nextCursor: page.nextCursor,
+      } : current);
       setRetention(page.retention);
     } catch (requestError) {
+      if (signal.aborted) return;
       if (isSessionError(requestError)) onSessionExpired();
       else setError(describeError(requestError));
     } finally {
-      setLoadingOlder(false);
+      if (!signal.aborted) setLoadingOlder(false);
     }
   };
 
@@ -2973,29 +3150,13 @@ export function ConsolePanel({
             ? "The command completed, but Helix could not retain it in console history."
             : `The command completed, but history retention failed. Response: ${result.response}`,
         );
-      await loadLatest();
+      await history.refresh();
     } catch (requestError) {
       if (isSessionError(requestError)) onSessionExpired();
       else setError(describeError(requestError));
     } finally {
       setBusy(false);
     }
-  };
-  const entryTime = (entry: ConsoleHistoryEntry): string | null => {
-    const value =
-      entry.timestamp ??
-      (entry.timestampUnixMs === null
-        ? null
-        : new Date(entry.timestampUnixMs).toISOString());
-    if (value === null) return null;
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed)
-      ? new Date(parsed).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        })
-      : value;
   };
   const commandDisabled =
     !canManageServers || detail.status !== "online" || busy;
@@ -3092,7 +3253,7 @@ export function ConsolePanel({
             checked={live}
             onChange={(event) => setLive(event.currentTarget.checked)}
           />
-          <span>Live updates</span>
+          <span>{live && !atLatest ? "Paused while reading" : "Live updates"}</span>
         </label>
         {detail.kind === "minecraft" && (
           <label title="Helix checks the server over RCON once a minute, which Minecraft logs as two lines.">
@@ -3110,7 +3271,7 @@ export function ConsolePanel({
         ref={consoleRef}
         class="console-screen console-screen--history"
         role="log"
-        aria-live={live ? "polite" : "off"}
+        aria-live={live && atLatest ? "polite" : "off"}
         aria-busy={loadingHistory}
         onScroll={(event) => {
           const screen = event.currentTarget;
@@ -3129,67 +3290,11 @@ export function ConsolePanel({
         ) : entries.length === 0 ? (
           <div class="console-empty">
             <Icon name="console" />
-            <strong>No retained output yet</strong>
-            <span>
-              Start the server or run a command to create the first entry.
-            </span>
+            <strong>{error ? "History unavailable" : "No retained output yet"}</strong>
+            {!error && <span>Start the server or run a command to create the first entry.</span>}
           </div>
         ) : (
-          entries
-            .filter((entry) => detail.kind !== "minecraft" || !hideStatusChecks || entry.kind !== "output" || !isHelixStatusCheckLine(entry.text))
-            .map((entry, index) => {
-            const time = entryTime(entry);
-            if (entry.kind === "boot")
-              return (
-                <div
-                  class="console-marker console-marker--boot"
-                  key={`${consoleHistoryEntryKey(entry)}-${index}`}
-                >
-                  <Icon name="restart" size={14} />
-                  <span>
-                    <strong>Minecraft boot</strong>
-                    <small>
-                      {entry.bootStartedAt ?? time ?? "Recorded boot boundary"}
-                    </small>
-                  </span>
-                </div>
-              );
-            if (entry.kind === "command")
-              return (
-                <div
-                  class="console-marker console-marker--command"
-                  key={`${consoleHistoryEntryKey(entry)}-${index}`}
-                >
-                  <span>&gt;</span>
-                  <code>{entry.text.replace(/^\[helix \d+\] > \/?/u, "")}</code>
-                  {time !== null && <time>{time}</time>}
-                </div>
-              );
-            if (entry.kind === "command_response")
-              return (
-                <div
-                  class="console-marker console-marker--response"
-                  key={`${consoleHistoryEntryKey(entry)}-${index}`}
-                >
-                  <span>↳</span>
-                  <pre><ConsoleText text={entry.text.replace(/^\[helix \d+\] < ?/u, "")} /></pre>
-                  {time !== null && <time>{time}</time>}
-                </div>
-              );
-            const outputText =
-              entry.timestamp !== null && entry.text.startsWith(entry.timestamp)
-                ? entry.text.slice(entry.timestamp.length).trimStart()
-                : entry.text;
-            return (
-              <div
-                class="console-output-line"
-                key={`${consoleHistoryEntryKey(entry)}-${index}`}
-              >
-                {time !== null && <time>{time}</time>}
-                <pre><ConsoleText text={outputText} /></pre>
-              </div>
-            );
-          })
+          <ConsoleRows entries={entries} minecraft={detail.kind === "minecraft"} hideStatusChecks={hideStatusChecks} />
         )}
       </div>
       <div class="console-retention-note">
@@ -3831,6 +3936,8 @@ function AllocatedCpuEditor({
   );
 }
 
+const ProcessLogText = memo(ConsoleText);
+
 function LogsPanel({
   detail,
   csrfToken,
@@ -3841,22 +3948,22 @@ function LogsPanel({
   const [snapshot, setSnapshot] = useState<ServerLogSnapshot | null>(null);
   const [live, setLive] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async (): Promise<void> => {
-    try {
-      setSnapshot(await getServerLogs(detail.id, csrfToken));
+  const logs = useMemo(() => createPoll(
+    (signal) => getServerLogs(detail.id, csrfToken, signal),
+    (result) => {
+      setSnapshot(result);
       setError(null);
-    } catch (requestError) {
-      setError(describeError(requestError));
-    }
-  }, [csrfToken, detail.id]);
+    },
+    (requestError) => setError(describeError(requestError)),
+  ), [csrfToken, detail.id]);
   useEffect(() => {
-    void load();
-  }, [load]);
+    void logs.tick();
+    return logs.stop;
+  }, [logs]);
   useEffect(() => {
-    if (!live) return;
-    const timer = window.setInterval(() => void load(), 4_000);
-    return () => window.clearInterval(timer);
-  }, [live, load]);
+    if (live) return pollWhenVisible(logs.tick, 4_000);
+  }, [live, logs]);
+  const logText = useMemo(() => snapshot?.lines.join("\n") ?? "", [snapshot]);
   return (
     <section class="server-tool logs-panel">
       <div class="tool-head">
@@ -3877,7 +3984,7 @@ function LogsPanel({
           <button
             class="button button--quiet"
             type="button"
-            onClick={() => void load()}
+            onClick={() => void logs.tick()}
           >
             <Icon name="refresh" size={15} />
             Refresh
@@ -3887,14 +3994,14 @@ function LogsPanel({
       <InlineError message={error} />
       <pre class="log-screen">
         {snapshot === null
-          ? "Loading logs…"
+          ? error ? "Logs unavailable" : "Loading logs…"
           : snapshot.lines.length === 0
             ? "No log output yet."
-            : <ConsoleText text={snapshot.lines.join("\n")} />}
+            : <ProcessLogText text={logText} />}
       </pre>
       <small class="tool-foot">
         {snapshot === null
-          ? "Waiting for the first snapshot"
+          ? error ? "Refresh to retry" : "Waiting for the first snapshot"
           : `Updated ${formatTimestamp(snapshot.collectedAtUnixMs)}`}
       </small>
     </section>
@@ -5599,41 +5706,22 @@ function NativeServerPage({
   const [modpackUpdateChecked, setModpackUpdateChecked] = useState(false);
   const [modpackUpdateError, setModpackUpdateError] = useState<string | null>(null);
   const [modpackUpdateRevision, setModpackUpdateRevision] = useState(0);
-  const detailLoad = useRef<Promise<void> | null>(null);
-  const detailController = useRef<AbortController | null>(null);
-  const load = useCallback((force = false): Promise<void> => {
-    if (!force && detailLoad.current !== null) return detailLoad.current;
-    if (force) detailController.current?.abort();
-    const controller = new AbortController();
-    detailController.current = controller;
-    const request = (async (): Promise<void> => {
-    try {
-      const next = await getServerDetail(server.id, csrfToken, controller.signal);
-      if (controller.signal.aborted || detailController.current !== controller) return;
+  const detailPoll = useMemo(() => createPoll(
+    (signal) => getServerDetail(server.id, csrfToken, signal),
+    (next) => {
       if (next.id !== server.id) throw new Error("Received details for a different server.");
       setDetail(next);
       setError(null);
-    } catch (requestError) {
-      if (controller.signal.aborted) return;
+    },
+    (requestError) => {
       if (isSessionError(requestError)) onSessionExpired();
       else setError(describeError(requestError));
-    } finally {
-      if (detailController.current === controller) {
-        detailController.current = null;
-        detailLoad.current = null;
-      }
-    }
-    })();
-    detailLoad.current = request;
-    return request;
-  }, [csrfToken, onSessionExpired, server.id]);
+    },
+  ), [csrfToken, onSessionExpired, server.id]);
   useEffect(() => {
-    void load();
-    return () => detailController.current?.abort();
-  }, [load]);
-  useEffect(() => {
-    if (supportsMarketplaceSoftware(server.software)) preloadMarketplaceRoute();
-  }, [server.software]);
+    void detailPoll.tick();
+    return detailPoll.stop;
+  }, [detailPoll]);
   useEffect(() => {
     const installed = detail?.modpack;
     if (installed === null || installed === undefined) {
@@ -5692,16 +5780,12 @@ function NativeServerPage({
       });
     return () => controller.abort();
   }, [csrfToken, onSessionExpired, server.id, refreshKey]);
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") void load();
-    }, Math.max(refreshIntervalMs, 5_000));
-    return () => window.clearInterval(timer);
-  }, [load, refreshIntervalMs]);
+  useEffect(() => pollWhenVisible(detailPoll.tick, Math.max(refreshIntervalMs, 5_000)),
+    [detailPoll, refreshIntervalMs]);
   const refresh = useCallback(async (): Promise<void> => {
-    await Promise.all([load(true), onRefresh()]);
+    await Promise.all([detailPoll.refresh(), onRefresh()]);
     setRefreshKey((value) => value + 1);
-  }, [load, onRefresh]);
+  }, [detailPoll, onRefresh]);
   const completePendingAction = useCallback(async (): Promise<void> => {
     await refresh();
     if (pending === "restart") setRestartSuccessRevision((value) => value + 1);
@@ -5737,7 +5821,7 @@ function NativeServerPage({
   const udpEvidence = network?.gamePorts.find(
     (item) => item.instanceId === detail.id && item.protocol === "udp",
   );
-  const joinAddress =
+  const joinAddress = detail.loopbackOnly ? formatJoinAddress("127.0.0.1", detail.gamePort) :
     detail.kind === "valheim" && detail.valheimCrossplay === true ? "Use the crossplay join code from Console" :
     (usesUdpJoin ? udpEvidence?.privateJoinAddress : tcpEvidence?.privateJoinAddress) ??
     (network?.addresses.privateIpv4 === null || network?.addresses.privateIpv4 === undefined
@@ -5896,6 +5980,7 @@ function NativeServerPage({
         </div>
       </header>
       <InlineError message={error} />
+      {detail.benchmarkExpiresAtUnixMs != null && <BenchmarkExpiry expires={detail.benchmarkExpiresAtUnixMs} />}
       {detail.busyWith !== null && (
         <p class="server-busy-note" role="status">
           <Icon name="activity" size={15} />
@@ -6003,12 +6088,8 @@ function NativeServerPage({
               class={tab === item.id ? "is-active" : ""}
               type="button"
               key={item.id}
-              onPointerEnter={
-                item.id === "marketplace" ? preloadMarketplaceRoute : undefined
-              }
-              onFocus={
-                item.id === "marketplace" ? preloadMarketplaceRoute : undefined
-              }
+              onPointerEnter={preloadServerTool[item.id]}
+              onFocus={preloadServerTool[item.id]}
               onClick={() => setTab(item.id)}
             >
               <Icon name={item.icon} size={16} />
@@ -6018,9 +6099,21 @@ function NativeServerPage({
           ))}
       </nav>
       <div class="server-tab-content">
+        {detail.kind === "minecraft" && !isNativeMinecraft(detail.software) && <div hidden={tab !== "overview"}>
+          <MinecraftBenchmark key={detail.id} detail={detail} csrfToken={csrfToken} canManage={canManageServers} onSessionExpired={onSessionExpired} />
+        </div>}
         {tab === "overview" && (
           <>
             <section class="join-card join-card--diagnostics">
+              {detail.loopbackOnly ? (
+                <div class="join-address-grid"><article>
+                  <span>HOST ONLY · LOOPBACK</span>
+                  <strong>{joinAddress}</strong>
+                  <small>Connect from the server host. LAN and internet forwarding are unavailable.</small>
+                  {detail.settings?.onlineMode === false && <small>Player authentication is disabled. Keep this test server isolated.</small>}
+                  <CopyButton text={joinAddress} />
+                </article></div>
+              ) : <>
               <div class="join-address-grid">
                 <CustomAddressCard
                   detail={detail}
@@ -6144,6 +6237,7 @@ function NativeServerPage({
                   )}
                 </div>
               )}
+              </>}
             </section>
             <ServerPortsCard
               serverId={detail.id}
@@ -6152,7 +6246,8 @@ function NativeServerPage({
               gamePort={detail.gamePort}
               queryPort={detail.queryPort}
               extraPorts={detail.extraPorts}
-              lanAddress={network?.addresses.privateIpv4 ?? null}
+              loopback={detail.loopbackOnly === true}
+              lanAddress={detail.loopbackOnly ? "127.0.0.1" : network?.addresses.privateIpv4 ?? null}
               running={detail.status !== "stopped"}
               csrfToken={csrfToken}
               canManageServers={canManageServers}
@@ -6261,7 +6356,7 @@ function NativeServerPage({
                     class="toggle-input"
                     type="checkbox"
                     checked={detail.startOnBoot}
-                    disabled={bootBusy || !canManageServers}
+                    disabled={bootBusy || !canManageServers || detail.benchmarkExpiresAtUnixMs != null}
                     title={manageTitle}
                     onChange={(event) => void updateStartOnBoot(event.currentTarget.checked)}
                   />
@@ -6318,12 +6413,8 @@ function NativeServerPage({
           />
         )}
         {tab === "files" && (
-          <FileManager
-            csrfToken={csrfToken}
-            onSessionExpired={onSessionExpired}
-            initialPath={detail.dataPath}
-            root={{ path: detail.dataPath, label: detail.name }}
-          />
+          <ServerFiles key={detail.id} detail={detail} csrfToken={csrfToken} canManage={canManageServers}
+            onSessionExpired={onSessionExpired} onRefresh={refresh} onUpdate={() => setPending("update")} />
         )}
         {detail.kind === "valheim" && (tab === "settings" || tab === "marketplace") && <ValheimPanel key={`${detail.id}-${tab}`} detail={detail} csrfToken={csrfToken} canManage={canManageServers} onSessionExpired={onSessionExpired} onBackups={() => setTab("backups")} mode={tab === "settings" ? "settings" : "mods"} />}
         {tab === "backups" && (
@@ -7821,7 +7912,8 @@ function CreateVRisingDialog({
   const [queryPort, setQueryPort] = useState(9877);
   const [startOnBoot, setStartOnBoot] = useState(true);
   const [listOnBrowser, setListOnBrowser] = useState(true);
-  const [publicAccess, setPublicAccess] = useState(false);
+  const [access, setAccess] = useState<Access | null>(null);
+  const loopback = access === "loopback";
   const [job, setJob] = useState<BrokerJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -7836,7 +7928,7 @@ function CreateVRisingDialog({
           setGamePort(policy.nextAvailablePort);
           setQueryPort(policy.nextAvailablePort + 1);
         }
-        setPublicAccess(canManageNetwork && policy.autoForwardOnCreate);
+        setAccess(current => current ?? (canManageNetwork && policy.autoForwardOnCreate ? "public" : "private"));
       })
       .catch((requestError: unknown) => {
         if (controller.signal.aborted) return;
@@ -7865,8 +7957,8 @@ function CreateVRisingDialog({
         max_players: players,
         start_on_boot: startOnBoot,
         wine_runtime_acknowledged: true,
-        network_exposure: publicAccess ? "public" : "private",
-        list_on_browser: listOnBrowser,
+        network_exposure: access ?? "private",
+        list_on_browser: !loopback && listOnBrowser,
         ...cpuMillisFields(cpuMillis),
       };
       if (portMode === "manual") {
@@ -7965,25 +8057,13 @@ function CreateVRisingDialog({
             </span>
           </label>
           <label class="check-row">
-            <input class="toggle-input" type="checkbox" checked={listOnBrowser} disabled={busy} onChange={(event) => setListOnBrowser(event.currentTarget.checked)} />
+            <input class="toggle-input" type="checkbox" checked={!loopback && listOnBrowser} disabled={busy || loopback} onChange={(event) => setListOnBrowser(event.currentTarget.checked)} />
             <span>
               <strong>Show on the V Rising server list</strong>
               <small>Turns on EOS and Steam listing. Friends can join from the in-game browser. Hide IP stays on while listed, so Direct Connect to a public IP is separate.</small>
             </span>
           </label>
-          <label class={`check-row ${canManageNetwork ? "" : "is-disabled"}`}>
-            <input
-              class="toggle-input"
-              type="checkbox"
-              checked={publicAccess}
-              disabled={busy || !canManageNetwork}
-              onChange={(event) => setPublicAccess(event.currentTarget.checked)}
-            />
-            <span>
-              <strong>{publicAccessCopy("vrising", canManageNetwork).title}</strong>
-              <small>{publicAccessCopy("vrising", canManageNetwork).detail}</small>
-            </span>
-          </label>
+          <AccessField kind={"vrising"} canManageNetwork={canManageNetwork} value={access ?? "private"} disabled={busy} onChange={setAccess} />
           <ServerFault
             message={error ?? (job?.error ?? null)}
             csrfToken={csrfToken}
@@ -8027,7 +8107,8 @@ export function CreateValheimDialog({
   const [portMode, setPortMode] = useState<"automatic" | "manual">("automatic");
   const [gamePort, setGamePort] = useState(2456);
   const [startOnBoot, setStartOnBoot] = useState(true);
-  const [publicAccess, setPublicAccess] = useState(false);
+  const [access, setAccess] = useState<Access | null>(null);
+  const loopback = access === "loopback";
   const [job, setJob] = useState<BrokerJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -8039,7 +8120,7 @@ export function CreateValheimDialog({
       .then((policy) => {
         setPortPolicy(policy);
         if (policy.nextAvailablePort !== null) setGamePort(policy.nextAvailablePort);
-        setPublicAccess(canManageNetwork && policy.autoForwardOnCreate);
+        setAccess(current => current ?? (canManageNetwork && policy.autoForwardOnCreate ? "public" : "private"));
       })
       .catch((requestError: unknown) => {
         if (controller.signal.aborted) return;
@@ -8066,9 +8147,9 @@ export function CreateValheimDialog({
         name: name.trim(),
         memory_mb: memory,
         max_players: 10,
-        settings,
+        settings: loopback ? { ...settings, crossplay: false, public: false } : settings,
         start_on_boot: startOnBoot,
-        network_exposure: publicAccess ? "public" : "private",
+        network_exposure: access ?? "private",
         ...(portMode === "manual" ? { game_port: gamePort } : {}),
         ...cpuMillisFields(cpuMillis),
       }, csrfToken);
@@ -8127,15 +8208,9 @@ export function CreateValheimDialog({
             <label class="field field--wide"><span>Ports</span><select value={portMode} disabled={busy} onChange={(event) => setPortMode(event.currentTarget.value as "automatic" | "manual")}><option value="automatic">Automatic from the Valheim pool{portPolicy?.nextAvailablePort ? ` (next ${portPolicy.nextAvailablePort})` : ""}</option><option value="manual">Specific UDP game port (also uses the next port)</option></select></label>
             {portMode === "manual" && <label class="field"><span>Game UDP</span><input type="number" min={1024} max={65534} value={gamePort} disabled={busy} onInput={(event) => setGamePort(Number(event.currentTarget.value))} /></label>}
           </div>
-          <ValheimSettingsFields value={settings} onChange={setSettings} disabled={busy} creating />
+          <ValheimSettingsFields value={settings} onChange={setSettings} disabled={busy} creating loopback={loopback} />
           <label class="check-row"><input class="toggle-input" type="checkbox" checked={startOnBoot} disabled={busy} onChange={(event) => setStartOnBoot(event.currentTarget.checked)} /><span><strong>{START_WITH_HOST_TITLE}</strong><small>{START_WITH_HOST_CREATE_DETAIL}</small></span></label>
-          <label class={`check-row ${canManageNetwork ? "" : "is-disabled"}`}>
-            <input class="toggle-input" type="checkbox" checked={publicAccess} disabled={busy || !canManageNetwork} onChange={(event) => setPublicAccess(event.currentTarget.checked)} />
-            <span>
-              <strong>{publicAccessCopy("valheim", canManageNetwork).title}</strong>
-              <small>{publicAccessCopy("valheim", canManageNetwork).detail}</small>
-            </span>
-          </label>
+          <AccessField kind={"valheim"} canManageNetwork={canManageNetwork} value={access ?? "private"} disabled={busy} onChange={setAccess} />
           <ServerFault
             message={error ?? (job?.error ?? null)}
             csrfToken={csrfToken}
@@ -8178,7 +8253,7 @@ function CreateTerrariaDialog({
   const [portMode, setPortMode] = useState<"automatic" | "manual">("automatic");
   const [gamePort, setGamePort] = useState(7777);
   const [startOnBoot, setStartOnBoot] = useState(true);
-  const [publicAccess, setPublicAccess] = useState(false);
+  const [access, setAccess] = useState<Access | null>(null);
   const [job, setJob] = useState<BrokerJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -8190,7 +8265,7 @@ function CreateTerrariaDialog({
       .then((policy) => {
         setPortPolicy(policy);
         if (policy.nextAvailablePort !== null) setGamePort(policy.nextAvailablePort);
-        setPublicAccess(canManageNetwork && policy.autoForwardOnCreate);
+        setAccess(current => current ?? (canManageNetwork && policy.autoForwardOnCreate ? "public" : "private"));
       })
       .catch((requestError: unknown) => {
         if (controller.signal.aborted) return;
@@ -8219,7 +8294,7 @@ function CreateTerrariaDialog({
         memory_mb: memory,
         max_players: players,
         start_on_boot: startOnBoot,
-        network_exposure: publicAccess ? "public" : "private",
+        network_exposure: access ?? "private",
         ...(portMode === "manual" ? { game_port: gamePort } : {}),
         ...cpuMillisFields(cpuMillis),
       }, csrfToken);
@@ -8280,13 +8355,7 @@ function CreateTerrariaDialog({
             {portMode === "manual" && <label class="field"><span>Game TCP</span><input type="number" min={1024} max={65535} value={gamePort} disabled={busy} onInput={(event) => setGamePort(Number(event.currentTarget.value))} /></label>}
           </div>
           <label class="check-row"><input class="toggle-input" type="checkbox" checked={startOnBoot} disabled={busy} onChange={(event) => setStartOnBoot(event.currentTarget.checked)} /><span><strong>{START_WITH_HOST_TITLE}</strong><small>{START_WITH_HOST_CREATE_DETAIL}</small></span></label>
-          <label class={`check-row ${canManageNetwork ? "" : "is-disabled"}`}>
-            <input class="toggle-input" type="checkbox" checked={publicAccess} disabled={busy || !canManageNetwork} onChange={(event) => setPublicAccess(event.currentTarget.checked)} />
-            <span>
-              <strong>{publicAccessCopy("terraria", canManageNetwork).title}</strong>
-              <small>{publicAccessCopy("terraria", canManageNetwork).detail}</small>
-            </span>
-          </label>
+          <AccessField kind={"terraria"} canManageNetwork={canManageNetwork} value={access ?? "private"} disabled={busy} onChange={setAccess} />
           <ServerFault
             message={error ?? (job?.error ?? null)}
             csrfToken={csrfToken}
@@ -8331,7 +8400,8 @@ function CreatePalworldDialog({
   const [queryPort, setQueryPort] = useState(8212);
   const [startOnBoot, setStartOnBoot] = useState(true);
   const [listOnBrowser, setListOnBrowser] = useState(true);
-  const [publicAccess, setPublicAccess] = useState(false);
+  const [access, setAccess] = useState<Access | null>(null);
+  const loopback = access === "loopback";
   const [job, setJob] = useState<BrokerJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -8346,7 +8416,7 @@ function CreatePalworldDialog({
           setGamePort(policy.nextAvailablePort);
           setQueryPort(policy.nextAvailablePort + 1);
         }
-        setPublicAccess(canManageNetwork && policy.autoForwardOnCreate);
+        setAccess(current => current ?? (canManageNetwork && policy.autoForwardOnCreate ? "public" : "private"));
       })
       .catch((requestError: unknown) => {
         if (controller.signal.aborted) return;
@@ -8374,8 +8444,8 @@ function CreatePalworldDialog({
         memory_mb: memory,
         max_players: players,
         start_on_boot: startOnBoot,
-        network_exposure: publicAccess ? "public" : "private",
-        list_on_browser: listOnBrowser,
+        network_exposure: access ?? "private",
+        list_on_browser: !loopback && listOnBrowser,
         ...cpuMillisFields(cpuMillis),
       };
       if (portMode === "manual") {
@@ -8481,25 +8551,13 @@ function CreatePalworldDialog({
             </span>
           </label>
           <label class="check-row">
-            <input class="toggle-input" type="checkbox" checked={listOnBrowser} disabled={busy} onChange={(event) => setListOnBrowser(event.currentTarget.checked)} />
+            <input class="toggle-input" type="checkbox" checked={!loopback && listOnBrowser} disabled={busy || loopback} onChange={(event) => setListOnBrowser(event.currentTarget.checked)} />
             <span>
               <strong>Show on the Palworld community list</strong>
               <small>Advertises the server in the in-game community server browser. Players can still join by direct IP when this is off.</small>
             </span>
           </label>
-          <label class={`check-row ${canManageNetwork ? "" : "is-disabled"}`}>
-            <input
-              class="toggle-input"
-              type="checkbox"
-              checked={publicAccess}
-              disabled={busy || !canManageNetwork}
-              onChange={(event) => setPublicAccess(event.currentTarget.checked)}
-            />
-            <span>
-              <strong>{publicAccessCopy("palworld", canManageNetwork).title}</strong>
-              <small>{publicAccessCopy("palworld", canManageNetwork).detail}</small>
-            </span>
-          </label>
+          <AccessField kind={"palworld"} canManageNetwork={canManageNetwork} value={access ?? "private"} disabled={busy} onChange={setAccess} />
           <ServerFault
             message={error ?? (job?.error ?? null)}
             csrfToken={csrfToken}
@@ -8553,7 +8611,8 @@ function CreateManagedGameDialog({
   const [queryPort, setQueryPort] = useState(info.defaultGamePort + 1);
   const [startOnBoot, setStartOnBoot] = useState(true);
   const [listOnBrowser, setListOnBrowser] = useState(true);
-  const [publicAccess, setPublicAccess] = useState(false);
+  const [access, setAccess] = useState<Access | null>(null);
+  const loopback = access === "loopback";
   const [job, setJob] = useState<BrokerJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -8568,7 +8627,7 @@ function CreateManagedGameDialog({
           setGamePort(policy.nextAvailablePort);
           setQueryPort(policy.nextAvailablePort + 1);
         }
-        setPublicAccess(canManageNetwork && policy.autoForwardOnCreate);
+        setAccess(current => current ?? (canManageNetwork && policy.autoForwardOnCreate ? "public" : "private"));
       })
       .catch((requestError: unknown) => {
         if (controller.signal.aborted) return;
@@ -8596,8 +8655,8 @@ function CreateManagedGameDialog({
         memory_mb: memory,
         max_players: players,
         start_on_boot: startOnBoot,
-        network_exposure: publicAccess ? "public" : "private",
-        list_on_browser: info.listOnBrowser ? listOnBrowser : true,
+        network_exposure: access ?? "private",
+        list_on_browser: !loopback && (!info.listOnBrowser || listOnBrowser),
         ...cpuMillisFields(cpuMillis),
       };
       if (portMode === "manual") {
@@ -8779,7 +8838,7 @@ function CreateManagedGameDialog({
           </label>
           {info.listOnBrowser && (
             <label class="check-row">
-              <input class="toggle-input" type="checkbox" checked={listOnBrowser} disabled={busy} onChange={(event) => setListOnBrowser(event.currentTarget.checked)} />
+              <input class="toggle-input" type="checkbox" checked={!loopback && listOnBrowser} disabled={busy || loopback} onChange={(event) => setListOnBrowser(event.currentTarget.checked)} />
               <span>
                 <strong>Show on the {info.label} server list</strong>
                 <small>Advertises the server in the public or community server browser. Players can still join by direct IP when this is off.</small>
@@ -8795,19 +8854,7 @@ function CreateManagedGameDialog({
               </span>
             </label>
           )}
-          <label class={`check-row ${canManageNetwork ? "" : "is-disabled"}`}>
-            <input
-              class="toggle-input"
-              type="checkbox"
-              checked={publicAccess}
-              disabled={busy || !canManageNetwork}
-              onChange={(event) => setPublicAccess(event.currentTarget.checked)}
-            />
-            <span>
-              <strong>{publicAccessCopy(info.id, canManageNetwork).title}</strong>
-              <small>{publicAccessCopy(info.id, canManageNetwork).detail}</small>
-            </span>
-          </label>
+          <AccessField kind={info.id} canManageNetwork={canManageNetwork} value={access ?? "private"} disabled={busy} onChange={setAccess} />
           <ServerFault
             message={error ?? (job?.error ?? null)}
             csrfToken={csrfToken}

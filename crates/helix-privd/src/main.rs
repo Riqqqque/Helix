@@ -4,6 +4,8 @@ mod amp;
 #[cfg(target_os = "linux")]
 mod bounded_command;
 #[cfg(target_os = "linux")]
+mod creation_receipts;
+#[cfg(target_os = "linux")]
 mod docker;
 #[cfg(target_os = "linux")]
 mod files;
@@ -242,6 +244,8 @@ struct JobRecord {
     updated_at_unix_ms: u64,
     result: Option<Value>,
     error: Option<String>,
+    #[serde(default)]
+    token_creation: bool,
     #[serde(skip)]
     resource_key: Option<String>,
     #[serde(skip)]
@@ -418,6 +422,17 @@ fn push_unavailable_docker_hook_cards(hooks: &mut Vec<Value>, error: String) {
 #[cfg(target_os = "linux")]
 impl BrokerContext {
     fn dispatch(self: &Arc<Self>, request: BrokerRequest) -> BrokerResponse {
+        // Storage can expose the same directory as the server Files tab.
+        // A write through either view must not race the atomic import swap.
+        let _storage_guard = match self
+            .native
+            .as_ref()
+            .map(|native| native.lock_storage_write(&request, &self.files))
+            .transpose()
+        {
+            Ok(guard) => guard,
+            Err(message) => return BrokerResponse::failure(problem_code(&message), message),
+        };
         let result = match request {
             BrokerRequest::HostInventory {} => inventory::collect().and_then(to_value),
             BrokerRequest::NetworkInventory {} => self.network_inventory(),
@@ -641,6 +656,14 @@ impl BrokerContext {
             } => self.purge_trashed_native_server(&trash_id, &confirmation_name),
             BrokerRequest::ServerInventoryHealth {} => self.server_inventory_health(),
             BrokerRequest::ServerManagerReadiness {} => self.server_manager_readiness(),
+            BrokerRequest::ServerTickMetrics { instance_id } => self
+                .native_manager(&instance_id)
+                .and_then(|native| native.server_tick_metrics(&instance_id)),
+            BrokerRequest::ServerPlayerLoad {
+                instance_id,
+                players,
+                duration_seconds,
+            } => self.start_player_load(instance_id, players, duration_seconds),
             BrokerRequest::ServerDetail { instance_id } => self
                 .native_manager(&instance_id)
                 .and_then(|native| native.server_detail(&instance_id)),
@@ -812,15 +835,27 @@ impl BrokerContext {
                 instance_id,
                 action,
             } => self.server_action(&instance_id, action),
-            BrokerRequest::CreateMinecraft { spec } => self.start_minecraft_job(spec),
-            BrokerRequest::CreateMinecraftModpack { spec } => {
-                self.start_minecraft_modpack_job(spec)
-            }
-            BrokerRequest::CreateVRising { spec } => self.start_vrising_job(spec),
-            BrokerRequest::CreateValheim { spec } => self.start_valheim_job(spec),
-            BrokerRequest::CreateTerraria { spec } => self.start_terraria_job(spec),
-            BrokerRequest::CreatePalworld { spec } => self.start_palworld_job(spec),
-            BrokerRequest::CreateGame { game, spec } => self.start_managed_game_job(game, spec),
+            BrokerRequest::TokenCreate { request, pending } => serde_json::from_value(request)
+                .map_err(|_| "invalid automated server request".to_owned())
+                .and_then(|create| self.start_creation(create, Some(&pending))),
+            create @ (BrokerRequest::CreateMinecraft { .. }
+            | BrokerRequest::CreateMinecraftModpack { .. }
+            | BrokerRequest::CreateVRising { .. }
+            | BrokerRequest::CreateValheim { .. }
+            | BrokerRequest::CreateTerraria { .. }
+            | BrokerRequest::CreatePalworld { .. }
+            | BrokerRequest::CreateGame { .. }) => self.start_creation(create, None),
+            BrokerRequest::ReviewClientPack { spec } => self.start_import_job(spec, None),
+            BrokerRequest::ApplyClientPack { spec } => self.start_import_job(
+                helix_privd::ClientPackReview {
+                    instance_id: Some(spec.instance_id),
+                    source_path: spec.source_path,
+                    loader: String::new(),
+                    minecraft_version: String::new(),
+                    loader_version: String::new(),
+                },
+                Some(spec.review_id),
+            ),
             BrokerRequest::MigrateServerPreflight { source } => self.migrate_preflight(source),
             BrokerRequest::MigrateServer { spec } => self.start_migrate_job(spec),
             BrokerRequest::SetNativeStartOnBoot {
@@ -952,7 +987,7 @@ impl BrokerContext {
         let mut mappings = Vec::new();
         let mut errors = Vec::new();
         if let Some(native) = &self.native {
-            match native.list_servers() {
+            match native.port_inventory() {
                 Ok(servers) => append_game_port_mappings(&mut mappings, servers),
                 Err(error) => errors.push(json!({
                     "manager": "helix_native",
@@ -994,7 +1029,7 @@ impl BrokerContext {
     fn globe_snapshot(&self) -> Result<Value, String> {
         let mut mappings = Vec::new();
         if let Some(native) = &self.native
-            && let Ok(servers) = native.list_servers()
+            && let Ok(servers) = native.port_inventory()
         {
             append_game_port_mappings(&mut mappings, servers);
         }
@@ -1038,13 +1073,16 @@ impl BrokerContext {
             .as_deref()
             .ok_or_else(|| "the Helix server manager is not configured".to_owned())?;
         let server = native
-            .list_servers()?
+            .port_inventory()?
             .into_iter()
             .find(|server| server.id == instance_id)
             .ok_or_else(|| "the Helix-owned server does not exist".to_owned())?;
         let port = server
             .game_port
             .ok_or_else(|| "the server does not report a game port".to_owned())?;
+        if enabled && native.is_loopback_only(instance_id)? {
+            return Err("A loopback-only server cannot be exposed to the network".to_owned());
+        }
         if enabled && let Some(error) = self.explain_amp_claimed_port(port) {
             return Err(error);
         }
@@ -1089,7 +1127,7 @@ impl BrokerContext {
     fn drop_owned_server_exposure(&self, instance_id: &str, port: u16) -> Result<bool, String> {
         let native = self.native_manager(instance_id)?;
         let server = native
-            .list_servers()?
+            .port_inventory()?
             .into_iter()
             .find(|server| server.id == instance_id)
             .ok_or_else(|| "the Helix-owned server does not exist".to_owned())?;
@@ -1172,6 +1210,12 @@ impl BrokerContext {
                         })
                     })
             }
+        } else if requested == ServerNetworkExposure::Loopback {
+            json!({
+                "enabled": false,
+                "state": "loopback",
+                "note": "Only clients on the Docker host can use the published port."
+            })
         } else {
             json!({
                 "enabled": false,
@@ -1179,7 +1223,11 @@ impl BrokerContext {
                 "note": "The server was created for LAN or private-network access."
             })
         };
-        network["private_ipv4"] = json!(network::detect_private_ipv4());
+        network["private_ipv4"] = if requested == ServerNetworkExposure::Loopback {
+            json!("127.0.0.1")
+        } else {
+            json!(network::detect_private_ipv4())
+        };
         network["router_changed"] = json!(false);
         if let Some(object) = value.as_object_mut() {
             object.insert("network_exposure".to_owned(), network);
@@ -1317,7 +1365,7 @@ impl BrokerContext {
         let mut unverified_servers = Vec::new();
 
         if let Some(native) = &self.native {
-            match native.list_servers() {
+            match native.player_inventory() {
                 Ok(servers) => collect_active_players(
                     servers,
                     "helix_native",
@@ -1484,6 +1532,32 @@ impl BrokerContext {
                 .files
                 .begin_upload(&parent, &name, expected_size)
                 .and_then(to_value),
+            FileUploadTarget::TokenJar { owner } => self
+                .native
+                .as_deref()
+                .ok_or_else(|| "the Helix server manager is not configured".to_owned())
+                .and_then(|native| {
+                    native.begin_scoped_upload(
+                        &owner,
+                        &name,
+                        expected_size,
+                        FileUploadPurpose::CustomJar,
+                    )
+                })
+                .and_then(to_value),
+            FileUploadTarget::ClientPack { owner } => self
+                .native
+                .as_deref()
+                .ok_or_else(|| "the Helix server manager is not configured".to_owned())
+                .and_then(|native| {
+                    native.begin_scoped_upload(
+                        &owner,
+                        &name,
+                        expected_size,
+                        FileUploadPurpose::ClientPack,
+                    )
+                })
+                .and_then(to_value),
             FileUploadTarget::CustomJar => self
                 .native
                 .as_deref()
@@ -1505,12 +1579,12 @@ impl BrokerContext {
                 .files
                 .write_upload_chunk(upload_id, purpose, offset, data_base64)
                 .and_then(to_value),
-            FileUploadPurpose::CustomJar => self
+            FileUploadPurpose::CustomJar | FileUploadPurpose::ClientPack => self
                 .native
                 .as_deref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())
                 .and_then(|native| {
-                    native.write_custom_jar_chunk(upload_id, purpose, offset, data_base64)
+                    native.write_import_chunk(upload_id, purpose, offset, data_base64)
                 })
                 .and_then(to_value),
         }
@@ -1526,11 +1600,11 @@ impl BrokerContext {
                 .files
                 .finish_upload(upload_id, purpose)
                 .and_then(to_value),
-            FileUploadPurpose::CustomJar => self
+            FileUploadPurpose::CustomJar | FileUploadPurpose::ClientPack => self
                 .native
                 .as_deref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())
-                .and_then(|native| native.finish_custom_jar_upload(upload_id, purpose))
+                .and_then(|native| native.finish_import_upload(upload_id, purpose))
                 .and_then(to_value),
         }
     }
@@ -1542,11 +1616,11 @@ impl BrokerContext {
     ) -> Result<Value, String> {
         match purpose {
             FileUploadPurpose::Storage => self.files.abort_upload(upload_id, purpose),
-            FileUploadPurpose::CustomJar => self
+            FileUploadPurpose::CustomJar | FileUploadPurpose::ClientPack => self
                 .native
                 .as_deref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())
-                .and_then(|native| native.abort_custom_jar_upload(upload_id, purpose)),
+                .and_then(|native| native.abort_import_upload(upload_id, purpose)),
         }
     }
 
@@ -2053,6 +2127,54 @@ impl BrokerContext {
             return Err("Could not start the transfer".to_owned());
         }
         Ok(json!({"job_id": job_id, "reused": false}))
+    }
+
+    fn start_player_load(
+        self: &Arc<Self>,
+        instance_id: String,
+        players: u8,
+        duration_seconds: u16,
+    ) -> Result<Value, String> {
+        self.native_manager(&instance_id)?.check_player_load(
+            &instance_id,
+            players,
+            duration_seconds,
+        )?;
+        let (job_id, _) = self.queue_job(
+            "server_player_load",
+            Some(&format!("server:{instance_id}")),
+            None,
+        )?;
+        let context = Arc::clone(self);
+        let worker = job_id.clone();
+        if thread::Builder::new()
+            .name(format!("player-load-{}", &job_id[..8]))
+            .spawn(move || {
+                context.update_job(&worker, |job| {
+                    job.status = JobState::Running;
+                    job.stage = "Checking temporary benchmark server".to_owned();
+                    job.progress_percent = 1;
+                });
+                let result = context.native_manager(&instance_id).and_then(|native| {
+                    native.run_player_load(
+                        &instance_id,
+                        players,
+                        duration_seconds,
+                        &|stage, percent| context.report_job_progress(&worker, stage, percent),
+                    )
+                });
+                context.finish_job(&worker, result, "Player load test finished");
+            })
+            .is_err()
+        {
+            self.finish_job(
+                &job_id,
+                Err("could not start the player load test".to_owned()),
+                "",
+            );
+            return Err("could not start the player load test".to_owned());
+        }
+        Ok(json!({"job_id":job_id}))
     }
 
     fn start_server_action_job(
@@ -2695,6 +2817,9 @@ impl BrokerContext {
             .map(migrate_plan::minecraft_version_for_create)
             .unwrap_or_else(|| migrate_plan::minecraft_version_for_create(&resolved.version_raw));
         let mut create = MinecraftCreateSpec {
+            level_seed: None,
+            benchmark_minutes: None,
+            online_mode: true,
             pumpkin_bedrock_port: None,
             name: spec.name.clone(),
             software: mapped.software,
@@ -2871,10 +2996,32 @@ impl BrokerContext {
             .map(|value| self.apply_creation_exposure(value, &spec.name, spec.network_exposure))
     }
 
+    fn start_creation(
+        self: &Arc<Self>,
+        create: BrokerRequest,
+        pending: Option<&[String]>,
+    ) -> Result<Value, String> {
+        match create {
+            BrokerRequest::CreateMinecraft { spec } => self.start_minecraft_job(spec, pending),
+            BrokerRequest::CreateMinecraftModpack { spec } => {
+                self.start_minecraft_modpack_job(spec, pending)
+            }
+            BrokerRequest::CreateVRising { spec } => self.start_vrising_job(spec, pending),
+            BrokerRequest::CreateValheim { spec } => self.start_valheim_job(spec, pending),
+            BrokerRequest::CreateTerraria { spec } => self.start_terraria_job(spec, pending),
+            BrokerRequest::CreatePalworld { spec } => self.start_palworld_job(spec, pending),
+            BrokerRequest::CreateGame { game, spec } => {
+                self.start_managed_game_job(game, spec, pending)
+            }
+            _ => Err("expected a server creation request".to_owned()),
+        }
+    }
+
     fn start_managed_game_job(
         self: &Arc<Self>,
         game: GameKind,
         spec: GameCreateSpec,
+        pending: Option<&[String]>,
     ) -> Result<Value, String> {
         if !game.uses_shared_spec() {
             return Err("that game is not natively supported".to_owned());
@@ -2886,10 +3033,10 @@ impl BrokerContext {
                 .as_ref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())?,
         );
-        let (job_id, _) = self.queue_job(
+        let (job_id, _) = self.queue_creation(
             &format!("{slug}_create"),
-            Some(&format!("{slug}:create")),
-            None,
+            &format!("{slug}:create"),
+            pending,
         )?;
 
         let context = Arc::clone(self);
@@ -2940,13 +3087,17 @@ impl BrokerContext {
         Ok(json!({"job_id": job_id, "reused": false}))
     }
 
-    fn start_minecraft_job(self: &Arc<Self>, spec: MinecraftCreateSpec) -> Result<Value, String> {
+    fn start_minecraft_job(
+        self: &Arc<Self>,
+        spec: MinecraftCreateSpec,
+        pending: Option<&[String]>,
+    ) -> Result<Value, String> {
         let native = Arc::clone(
             self.native
                 .as_ref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())?,
         );
-        let (job_id, _) = self.queue_job("minecraft_create", Some("minecraft:create"), None)?;
+        let (job_id, _) = self.queue_creation("minecraft_create", "minecraft:create", pending)?;
 
         let context = Arc::clone(self);
         let worker_job_id = job_id.clone();
@@ -2995,13 +3146,17 @@ impl BrokerContext {
         Ok(json!({"job_id": job_id, "reused": false}))
     }
 
-    fn start_vrising_job(self: &Arc<Self>, spec: VRisingCreateSpec) -> Result<Value, String> {
+    fn start_vrising_job(
+        self: &Arc<Self>,
+        spec: VRisingCreateSpec,
+        pending: Option<&[String]>,
+    ) -> Result<Value, String> {
         let native = Arc::clone(
             self.native
                 .as_ref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())?,
         );
-        let (job_id, _) = self.queue_job("vrising_create", Some("vrising:create"), None)?;
+        let (job_id, _) = self.queue_creation("vrising_create", "vrising:create", pending)?;
 
         let context = Arc::clone(self);
         let worker_job_id = job_id.clone();
@@ -3050,13 +3205,17 @@ impl BrokerContext {
         Ok(json!({"job_id": job_id, "reused": false}))
     }
 
-    fn start_valheim_job(self: &Arc<Self>, spec: ValheimCreateSpec) -> Result<Value, String> {
+    fn start_valheim_job(
+        self: &Arc<Self>,
+        spec: ValheimCreateSpec,
+        pending: Option<&[String]>,
+    ) -> Result<Value, String> {
         let native = Arc::clone(
             self.native
                 .as_ref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())?,
         );
-        let (job_id, _) = self.queue_job("valheim_create", Some("valheim:create"), None)?;
+        let (job_id, _) = self.queue_creation("valheim_create", "valheim:create", pending)?;
 
         let context = Arc::clone(self);
         let worker_job_id = job_id.clone();
@@ -3105,13 +3264,17 @@ impl BrokerContext {
         Ok(json!({"job_id": job_id, "reused": false}))
     }
 
-    fn start_terraria_job(self: &Arc<Self>, spec: TerrariaCreateSpec) -> Result<Value, String> {
+    fn start_terraria_job(
+        self: &Arc<Self>,
+        spec: TerrariaCreateSpec,
+        pending: Option<&[String]>,
+    ) -> Result<Value, String> {
         let native = Arc::clone(
             self.native
                 .as_ref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())?,
         );
-        let (job_id, _) = self.queue_job("terraria_create", Some("terraria:create"), None)?;
+        let (job_id, _) = self.queue_creation("terraria_create", "terraria:create", pending)?;
 
         let context = Arc::clone(self);
         let worker_job_id = job_id.clone();
@@ -3160,13 +3323,17 @@ impl BrokerContext {
         Ok(json!({"job_id": job_id, "reused": false}))
     }
 
-    fn start_palworld_job(self: &Arc<Self>, spec: PalworldCreateSpec) -> Result<Value, String> {
+    fn start_palworld_job(
+        self: &Arc<Self>,
+        spec: PalworldCreateSpec,
+        pending: Option<&[String]>,
+    ) -> Result<Value, String> {
         let native = Arc::clone(
             self.native
                 .as_ref()
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())?,
         );
-        let (job_id, _) = self.queue_job("palworld_create", Some("palworld:create"), None)?;
+        let (job_id, _) = self.queue_creation("palworld_create", "palworld:create", pending)?;
 
         let context = Arc::clone(self);
         let worker_job_id = job_id.clone();
@@ -3215,9 +3382,66 @@ impl BrokerContext {
         Ok(json!({"job_id": job_id, "reused": false}))
     }
 
+    fn start_import_job(
+        self: &Arc<Self>,
+        mut spec: helix_privd::ClientPackReview,
+        review_id: Option<String>,
+    ) -> Result<Value, String> {
+        let native = Arc::clone(
+            self.native
+                .as_ref()
+                .ok_or("Helix server manager unavailable")?,
+        );
+        let applying = review_id.is_some();
+        let (kind, done) = if applying {
+            (
+                "minecraft_import_apply",
+                "Import verified and installed · server still stopped",
+            )
+        } else {
+            ("minecraft_import_review", "Ready for review")
+        };
+        let (id, _) = self.queue_job(kind, Some("minecraft:import"), None)?;
+        let worker = id.clone();
+        let context = Arc::clone(self);
+        if thread::Builder::new()
+            .name(format!("import-{}", &id[..8]))
+            .spawn(move || {
+                context.update_job(&worker, |job| {
+                    job.status = JobState::Running;
+                    job.stage = "Checking the uploaded files".to_owned();
+                });
+                let result = (|| {
+                    if applying {
+                        native.claim_client_pack(&mut spec.source_path)?;
+                    }
+                    let result = native.review_client_pack(
+                        &spec,
+                        review_id.as_deref(),
+                        &|stage, percent| {
+                            context.report_job_progress(&worker, stage, percent);
+                        },
+                    );
+                    if applying {
+                        native.discard_client_pack(&spec.source_path);
+                    }
+                    result
+                })();
+                context.finish_job(&worker, result, done);
+            })
+            .is_err()
+        {
+            let message = "could not start the import job".to_owned();
+            self.finish_job(&id, Err(message.clone()), "");
+            return Err(message);
+        }
+        Ok(json!({"job_id": id, "reused": false}))
+    }
+
     fn start_minecraft_modpack_job(
         self: &Arc<Self>,
-        spec: MinecraftModpackCreateSpec,
+        mut spec: MinecraftModpackCreateSpec,
+        pending: Option<&[String]>,
     ) -> Result<Value, String> {
         let native = Arc::clone(
             self.native
@@ -3225,7 +3449,7 @@ impl BrokerContext {
                 .ok_or_else(|| "the Helix server manager is not configured".to_owned())?,
         );
         let (job_id, _) =
-            self.queue_job("minecraft_modpack_create", Some("minecraft:create"), None)?;
+            self.queue_creation("minecraft_modpack_create", "minecraft:create", pending)?;
         let context = Arc::clone(self);
         let worker_job_id = job_id.clone();
         if thread::Builder::new()
@@ -3234,6 +3458,9 @@ impl BrokerContext {
                 context.update_job(&worker_job_id, |job| {
                     job.status = JobState::Running;
                     job.stage = match spec.provider {
+                        _ if spec.client_import.is_some() => {
+                            "Checking the uploaded client pack".to_owned()
+                        }
                         helix_privd::ModpackProvider::Curseforge => {
                             "Resolving the selected CurseForge release".to_owned()
                         }
@@ -3243,13 +3470,23 @@ impl BrokerContext {
                     };
                     job.progress_percent = 2;
                 });
-                let result = native
-                    .create_minecraft_modpack(&spec, |stage, progress| {
-                        context.report_job_progress(&worker_job_id, stage, progress);
+                let claim = spec
+                    .client_import
+                    .as_mut()
+                    .map(|import| native.claim_client_pack(&mut import.source_path))
+                    .transpose();
+                let result = claim
+                    .and_then(|_| {
+                        native.create_minecraft_modpack(&spec, |stage, progress| {
+                            context.report_job_progress(&worker_job_id, stage, progress);
+                        })
                     })
                     .map(|value| {
                         context.apply_creation_exposure(value, &spec.name, spec.network_exposure)
                     });
+                if let Some(import) = &spec.client_import {
+                    native.discard_client_pack(&import.source_path);
+                }
                 context.update_job(&worker_job_id, |job| match result {
                     Ok(value) => {
                         job.status = JobState::Complete;
@@ -3345,6 +3582,25 @@ impl BrokerContext {
         resource_key: Option<&str>,
         reuse_key: Option<&str>,
     ) -> Result<(String, bool), String> {
+        self.queue_job_inner(kind, resource_key, reuse_key, None)
+    }
+
+    fn queue_creation(
+        &self,
+        kind: &str,
+        resource_key: &str,
+        pending: Option<&[String]>,
+    ) -> Result<(String, bool), String> {
+        self.queue_job_inner(kind, Some(resource_key), None, pending)
+    }
+
+    fn queue_job_inner(
+        &self,
+        kind: &str,
+        resource_key: Option<&str>,
+        reuse_key: Option<&str>,
+        pending: Option<&[String]>,
+    ) -> Result<(String, bool), String> {
         let _power_gate = self
             .power_gate
             .lock()
@@ -3387,6 +3643,9 @@ impl BrokerContext {
                 ));
             }
         }
+        if let Some(ids) = pending {
+            creation_receipts::retain(self.jobs_path.as_deref(), ids, &mut jobs)?;
+        }
         if jobs.len() >= MAX_JOBS {
             let oldest_terminal = jobs
                 .values()
@@ -3394,6 +3653,11 @@ impl BrokerContext {
                 .min_by_key(|job| job.updated_at_unix_ms)
                 .map(|job| job.id.clone());
             if let Some(id) = oldest_terminal {
+                let job = &jobs[&id];
+                if job.token_creation {
+                    // Refuse eviction if we cannot preserve the outstanding claim.
+                    creation_receipts::store(self.jobs_path.as_deref(), job)?;
+                }
                 jobs.remove(&id);
             } else {
                 return Err("too many background jobs are active".to_owned());
@@ -3411,6 +3675,7 @@ impl BrokerContext {
                 updated_at_unix_ms: now,
                 result: None,
                 error: None,
+                token_creation: pending.is_some(),
                 resource_key: resource_key.map(str::to_owned),
                 reuse_key: reuse_key.map(str::to_owned),
             },
@@ -3423,7 +3688,13 @@ impl BrokerContext {
         let Some(path) = self.jobs_path.as_deref() else {
             return;
         };
-        let Ok(content) = serde_json::to_vec(&jobs.values().collect::<Vec<_>>()) else {
+        // A preview is ephemeral and can list thousands of private paths.
+        // Never serialize it again for every progress update on unrelated jobs.
+        let persistent = jobs
+            .values()
+            .filter(|j| j.kind != "minecraft_import_review")
+            .collect::<Vec<_>>();
+        let Ok(content) = serde_json::to_vec(&persistent) else {
             return;
         };
         let partial = path.with_extension("json.partial");
@@ -3459,10 +3730,14 @@ impl BrokerContext {
             .jobs
             .lock()
             .map_err(|_| "job registry failed".to_owned())?;
-        let job = jobs
-            .get(job_id)
-            .ok_or_else(|| "the selected job does not exist".to_owned())?;
-        to_value(job)
+        if let Some(job) = jobs.get(job_id) {
+            let mut status = to_value(job)?;
+            if let Some(record) = status.as_object_mut() {
+                record.remove("token_creation");
+            }
+            return Ok(status);
+        }
+        creation_receipts::read(self.jobs_path.as_deref(), job_id)
     }
 
     // Save coarse checkpoints for interrupted-job diagnostics. Avoid rewriting
@@ -4243,6 +4518,93 @@ mod tests {
             jobs: Mutex::new(HashMap::new()),
             jobs_path: None,
         }
+    }
+
+    #[test]
+    fn token_creations_survive_eviction_restart_and_unrelated_creations() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut broker = context();
+        let path = temp.path().join("jobs.json");
+        broker.jobs_path = Some(path.clone());
+        let server = format!("helix:{}", Uuid::new_v4());
+        let (id, _) = broker
+            .queue_creation("minecraft_create", "minecraft:create", Some(&[]))
+            .unwrap();
+        broker.finish_job(
+            &id,
+            Ok(json!({"instance_id":server,"secret":"must not persist in receipt"})),
+            "Done",
+        );
+        let (failed, _) = broker
+            .queue_creation(
+                "minecraft_create",
+                "minecraft:create",
+                Some(std::slice::from_ref(&id)),
+            )
+            .unwrap();
+        broker.finish_job(&failed, Err("private error".into()), "");
+        // Make eviction order deterministic even when jobs share a timestamp.
+        for job in broker.jobs.lock().unwrap().values_mut() {
+            job.updated_at_unix_ms = 1;
+        }
+        for _ in 0..MAX_JOBS {
+            let (other, _) = broker.queue_job("server_backup", None, None).unwrap();
+            broker.finish_job(&other, Ok(json!({})), "Done");
+        }
+        let reloaded = load_jobs(Some(&path));
+        assert!(!reloaded.contains_key(&id) && !reloaded.contains_key(&failed));
+        let mut restarted = context();
+        restarted.jobs_path = Some(path);
+        restarted.jobs = Mutex::new(reloaded);
+        let saved = temp.path().join("creation-receipts").join(&id);
+        let original = fs::read(&saved).unwrap();
+        assert!(!String::from_utf8_lossy(&original).contains("secret"));
+        fs::write(&saved, b"{}").unwrap();
+        assert!(restarted.job_status(&id).is_err());
+        fs::write(&saved, original).unwrap();
+        let status = restarted.job_status(&id).unwrap();
+        assert_eq!(status["result"], json!({"instance_id":server}));
+        assert_eq!(status["kind"], "minecraft_create");
+        assert_eq!(status["status"], "complete");
+        let failure = restarted.job_status(&failed).unwrap();
+        assert_eq!(failure["status"], "failed");
+        assert!(!failure.to_string().contains("private error"));
+        assert!(restarted.job_status("../jobs").is_err());
+        let (next, _) = restarted
+            .queue_creation(
+                "minecraft_create",
+                "minecraft:create",
+                Some(std::slice::from_ref(&id)),
+            )
+            .unwrap();
+        assert_eq!(restarted.job_status(&id).unwrap(), status);
+        assert!(restarted.job_status(&failed).is_err());
+        restarted.finish_job(&next, Err("cancelled".into()), "");
+        restarted
+            .queue_creation("minecraft_create", "minecraft:create", Some(&[]))
+            .unwrap();
+        assert!(restarted.job_status(&id).is_err());
+    }
+
+    #[test]
+    fn failed_receipt_write_keeps_the_claim_in_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut broker = context();
+        broker.jobs_path = Some(temp.path().join("jobs.json"));
+        let (id, _) = broker
+            .queue_creation("minecraft_create", "minecraft:create", Some(&[]))
+            .unwrap();
+        broker.finish_job(&id, Err("fixture".into()), "");
+        for _ in 1..MAX_JOBS {
+            broker.queue_job("other", None, None).unwrap();
+        }
+        let dir = temp.path().join("creation-receipts");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(broker.queue_job("other", None, None).is_err());
+        assert_eq!(broker.job_status(&id).unwrap()["status"], "failed");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        broker.queue_job("other", None, None).unwrap();
+        assert_eq!(broker.job_status(&id).unwrap()["status"], "failed");
     }
 
     #[test]

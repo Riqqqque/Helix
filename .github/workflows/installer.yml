@@ -66,9 +66,14 @@ jobs:
           port="$(sudo sed -n 's/^HELIX_LAN_PORT=//p' /opt/helix/helix.env)"
           echo "HELIX_IP=$ip" >> "$GITHUB_ENV"
           echo "HELIX_PORT=$port" >> "$GITHUB_ENV"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $ip" "http://$ip:$port/healthz")" = 204
-          code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: attacker.example' "http://$ip:$port/healthz" || true)"
-          test "$code" != 204
+          docker exec server-dashboard-gateway cat /var/lib/helix-tls/identity/cert.pem > /tmp/helix.crt
+          test "$(curl --noproxy '*' --cacert /tmp/helix.crt -s -o /dev/null -w '%{http_code}' -H "Host: $ip" "https://$ip:$port/healthz")" = 204
+          code="$(curl --noproxy '*' --cacert /tmp/helix.crt -s -o /dev/null -w '%{http_code}' -H 'Host: attacker.example' "https://$ip:$port/healthz" || true)"
+          test "$code" = 421
+          test "$(curl --noproxy '*' -s -o /dev/null -w '%{redirect_url}' "http://$ip:$port/")" = "https://$ip:$port/"
+          test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' -X POST "http://$ip:$port/")" = 400
+          test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "http://$ip:$port/api/v1/setup/status")" = 400
+          test "$(curl --noproxy '*' --cacert /tmp/helix.crt -s -o /dev/null -w '%{http_code}' -H "Origin: http://$ip:$port" -X POST "https://$ip:$port/")" = 403
 
       - name: Owner can be created with the printed token
         run: |
@@ -77,18 +82,20 @@ jobs:
           password="$(openssl rand -base64 24)"
           echo "::add-mask::$password"
           body="$(jq -n --arg t "$token" --arg p "$password" '{bootstrapToken:$t, loginName:"owner", displayName:"Installer test", password:$p}')"
-          code="$(curl -s -o /tmp/setup.json -w '%{http_code}' -X POST \
-            -H "Host: $HELIX_IP" -H "Origin: http://$HELIX_IP:$HELIX_PORT" \
+          code="$(curl --noproxy '*' --cacert /tmp/helix.crt -s -o /tmp/setup.json -w '%{http_code}' -X POST \
+            -H "Host: $HELIX_IP" -H "Origin: https://$HELIX_IP:$HELIX_PORT" \
             -H 'Content-Type: application/json' --data "$body" \
-            "http://$HELIX_IP:$HELIX_PORT/api/v1/setup/owner")"
+            "https://$HELIX_IP:$HELIX_PORT/api/v1/setup/owner")"
           echo "owner setup status: $code"
           if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then jq -c . /tmp/setup.json || cat /tmp/setup.json; exit 1; fi
 
       - name: Re-running the installer keeps the install and data
         run: |
+          sudo sed -i 's|ORIGIN=https://|ORIGIN=http://|' /opt/helix/helix.env
           sudo bash scripts/install.sh --yes --source "$GITHUB_WORKSPACE"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $HELIX_IP" "http://$HELIX_IP:$HELIX_PORT/api/v1/setup/status")" = 200
-          curl -s -H "Host: $HELIX_IP" "http://$HELIX_IP:$HELIX_PORT/api/v1/setup/status" | jq -e '.ownerExists == true'
+          docker exec server-dashboard-gateway cat /var/lib/helix-tls/identity/cert.pem | cmp /tmp/helix.crt -
+          test "$(curl --noproxy '*' --cacert /tmp/helix.crt -s -o /dev/null -w '%{http_code}' -H "Host: $HELIX_IP" "https://$HELIX_IP:$HELIX_PORT/api/v1/setup/status")" = 200
+          curl --noproxy '*' --cacert /tmp/helix.crt -s -H "Host: $HELIX_IP" "https://$HELIX_IP:$HELIX_PORT/api/v1/setup/status" | jq -e '.ownerExists == true'
 
       - name: Health check passes
         run: sudo bash scripts/install.sh --check
@@ -130,7 +137,8 @@ jobs:
         run: |
           ip="$(sudo sed -n 's/^HELIX_LAN_BIND_ADDRESS=//p' /opt/helix/helix.env)"
           port="$(sudo sed -n 's/^HELIX_LAN_PORT=//p' /opt/helix/helix.env)"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $ip" "http://$ip:$port/healthz")" = 204
+          docker exec server-dashboard-gateway cat /var/lib/helix-tls/identity/cert.pem > /tmp/helix.crt
+          test "$(curl --noproxy '*' --cacert /tmp/helix.crt -s -o /dev/null -w '%{http_code}' -H "Host: $ip" "https://$ip:$port/healthz")" = 204
           sudo bash -c 'test "$(wc -c < /tmp/helix-token)" -gt 20'
           ls /opt/helix/releases
           sudo bash /opt/helix/releases/*/scripts/install.sh --check

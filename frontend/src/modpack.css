@@ -3,7 +3,32 @@
 .modpack-provider-tabs {
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
 }
+.client-pack, .client-pack-source, .client-pack-match {
+  display: grid;
+  gap: 10px;
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.client-pack-source, .client-pack-match {
+  padding: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  justify-items: center;
+  text-align: center;
+}
+.client-pack-match {
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+.client-pack small { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.client-pack [role=alert] { color: var(--danger); }
+.client-pack-source > div { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.client-pack-pins { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr)); gap: 10px; }
+.client-pack details summary { cursor: pointer; color: var(--accent); }
+.client-pack ul { max-height: 140px; overflow-y: auto; font-size: 11px; padding-inline-start: 20px; }
 .modpack-provider-tabs button {
   min-height: 32px;
   padding: 0 12px;

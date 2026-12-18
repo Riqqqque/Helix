@@ -95,16 +95,26 @@ export interface MinecraftModpackCreateInput {
   cpu_millis?: number;
   max_players: number;
   game_port?: number;
-  network_exposure: 'private' | 'public';
+  network_exposure: 'private' | 'public' | 'loopback';
+  level_seed?: string;
+  online_mode?: boolean;
+  benchmark_minutes?: number;
   start_on_boot: boolean;
   eula_accepted: boolean;
   project_id: string;
   version_id: string;
   provider?: ModpackProvider;
+  client_import?: {
+    source_path: string;
+    review_id: string;
+    minecraft_version: string;
+    loader: 'forge' | 'neoforge' | 'fabric' | 'quilt';
+    loader_version: string;
+  };
 }
 
 export interface MinecraftModpackCreateResult {
-  provider: ModpackProvider;
+  provider: ModpackProvider | 'local';
   projectTitle: string;
   versionNumber: string;
   minecraftVersion: string;
@@ -303,6 +313,26 @@ export function parseMinecraftModpackCreateResult(value: unknown): MinecraftModp
   const root = expectRecord(value, 'modpack creation result');
   const modpack = expectRecord(root.modpack, 'modpack creation result');
   const providerValue = optionalString(modpack, 'provider', 'modpack creation result') ?? 'modrinth';
+  if (providerValue === 'local') {
+    return {
+      provider: providerValue,
+      projectTitle: 'Smart import',
+      versionNumber: '',
+      minecraftVersion: expectString(modpack, 'minecraft_version', 'local modpack'),
+      loader: expectString(modpack, 'loader', 'local modpack'),
+      loaderVersion: expectString(modpack, 'loader_version', 'local modpack'),
+      installedServerFiles: expectNumber(modpack, 'installed_server_files', 'local modpack', { integer: true, minimum: 0 }),
+      excludedServerOptionalFiles: 0,
+      excludedClientOnlyFiles: expectNumber(modpack, 'excluded_client_only_files', 'local modpack', { integer: true, minimum: 0 }),
+      excludedNonJarFiles: 0,
+      excludedLaunchFiles: 0,
+      serverPackUsed: false,
+      serverPackFilename: null,
+      serverSafeSubset: true,
+      fullPackParity: false,
+      catalogIntegrityVerified: false,
+    };
+  }
   if (providerValue !== 'modrinth' && providerValue !== 'curseforge') throw new ApiError('Modpack creation returned an invalid provider.');
   const provider: ModpackProvider = providerValue;
   if (provider === 'curseforge') {
@@ -316,7 +346,7 @@ export function parseMinecraftModpackCreateResult(value: unknown): MinecraftModp
       loaderVersion: optionalString(modpack, 'loader_version', 'modpack creation result') ?? 'unknown',
       installedServerFiles: expectNumber(modpack, 'installed_server_files', 'modpack creation result', { integer: true, minimum: 0 }),
       excludedServerOptionalFiles: 0,
-      excludedClientOnlyFiles: 0,
+      excludedClientOnlyFiles: modpack.excluded_client_only_files === undefined ? 0 : expectNumber(modpack, 'excluded_client_only_files', 'modpack creation result', { integer: true, minimum: 0 }),
       excludedNonJarFiles: modpack.excluded_non_jar_files === undefined ? 0 : expectNumber(modpack, 'excluded_non_jar_files', 'modpack creation result', { integer: true, minimum: 0 }),
       excludedLaunchFiles: modpack.excluded_launch_files === undefined ? 0 : expectNumber(modpack, 'excluded_launch_files', 'modpack creation result', { integer: true, minimum: 0 }),
       serverPackUsed,
@@ -363,4 +393,27 @@ export function createMinecraftModpack(input: MinecraftModpackCreateInput, csrfT
     const root = expectRecord(value, 'modpack creation job');
     return { jobId: expectString(root, 'job_id', 'modpack creation job') };
   }, { method: 'POST', body: input, csrfToken, timeoutMs: 20_000 });
+}
+
+export async function matchingRelease(release: { project: string; file: string }, csrfToken: string, signal: AbortSignal): Promise<ModpackSelection> {
+  const detail = await getModpackProject(release.project, csrfToken, signal, 'curseforge');
+  signal.throwIfAborted();
+  const version = detail.versions.find(item => item.id === release.file);
+  if (detail.provider !== 'curseforge' || detail.project.id !== release.project || !version?.installable || !version.mrpackFile) {
+    throw new Error('The exact release isn’t available for installation. Choose a release in CurseForge or continue with local files.');
+  }
+  return {
+    projectId: detail.project.id,
+    projectSlug: detail.project.slug,
+    projectTitle: detail.project.title,
+    projectWebUrl: detail.project.webUrl,
+    versionId: version.id,
+    versionName: version.name,
+    versionNumber: version.versionNumber,
+    minecraftVersions: version.gameVersions,
+    loaders: version.loaders,
+    filename: version.mrpackFile.filename,
+    fileSize: version.mrpackFile.size,
+    provider: detail.provider,
+  };
 }

@@ -77,7 +77,7 @@ fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiTokenRecord> {
         name: row.get(2)?,
         servers: row
             .get::<_, String>(3)?
-            .split('\n')
+            .lines()
             .map(str::to_owned)
             .collect(),
         permissions: row
@@ -102,10 +102,28 @@ pub const MAX_EXPIRY_DAYS: i64 = 365;
 impl StateDatabase {
     pub fn api_token_jobs(&self, id: &str) -> Result<Vec<(String, String)>, StateError> {
         let connection = self.lock()?;
-        let mut query=connection.prepare("SELECT job_id,server_id FROM server_api_jobs WHERE token_id=?1 ORDER BY created_at DESC LIMIT 256")?;
+        let mut query = connection.prepare(
+            "SELECT job_id,server_id FROM server_api_jobs WHERE token_id=?1
+             ORDER BY created_at DESC,rowid DESC LIMIT 256",
+        )?;
         Ok(query
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn api_token_job_server(
+        &self,
+        token_id: &str,
+        job_id: &str,
+    ) -> Result<Option<String>, StateError> {
+        Ok(self
+            .lock()?
+            .query_row(
+                "SELECT server_id FROM server_api_jobs WHERE token_id=?1 AND job_id=?2",
+                params![token_id, job_id],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn track_api_token_job(
@@ -121,9 +139,113 @@ impl StateDatabase {
             "INSERT OR IGNORE INTO server_api_jobs VALUES(?1,?2,?3,?4)",
             params![id, job, server, now],
         )?;
-        tx.execute("DELETE FROM server_api_jobs WHERE token_id=?1 AND job_id NOT IN (SELECT job_id FROM server_api_jobs WHERE token_id=?1 ORDER BY created_at DESC LIMIT 256)",[id])?;
+        // Unclaimed creations reserve scope slots. Unrelated activity must
+        // never free one or erase the token's right to claim the result.
+        tx.execute(
+            "DELETE FROM server_api_jobs WHERE rowid IN (
+                SELECT rowid FROM server_api_jobs WHERE token_id=?1
+                ORDER BY (server_id='@create') DESC,created_at DESC,rowid DESC
+                LIMIT -1 OFFSET 256
+            )",
+            [id],
+        )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Internal broker housekeeping only. Dispatch is serialized until the
+    /// accepted job is registered, so the next request includes every claim.
+    pub fn unclaimed_creation_jobs(&self) -> Result<Vec<String>, StateError> {
+        let connection = self.lock()?;
+        let mut query =
+            connection.prepare("SELECT job_id FROM server_api_jobs WHERE server_id='@create'")?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Count in-flight creations in the same snapshot as the active scopes.
+    pub fn api_token_creation_available(&self, id: &str, now: i64) -> Result<bool, StateError> {
+        let connection = self.lock()?;
+        let sql = format!(
+            "SELECT {COLUMNS},
+            (SELECT count(*) FROM server_api_jobs j WHERE j.token_id=t.id AND j.server_id='@create')
+            FROM server_api_tokens t JOIN users u ON u.id=t.user_id
+            WHERE t.id=?1 AND t.revoked_at IS NULL AND t.expires_at>?2"
+        );
+        Ok(connection
+            .query_row(&sql, params![id, now], |row| {
+                let token = record(row)?;
+                Ok(token.authorized
+                    && token.permissions.iter().any(|p| p == "create")
+                    && usize::try_from(row.get::<_, i64>(11)?)
+                        .is_ok_and(|count| count < 64usize.saturating_sub(token.servers.len())))
+            })
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    pub fn mark_api_token_creation_failed(&self, id: &str, job_id: &str) -> Result<(), StateError> {
+        self.lock()?.execute(
+            "UPDATE server_api_jobs SET server_id='@failed' WHERE token_id=?1 AND job_id=?2 AND server_id='@create'",
+            params![id,job_id])?;
+        Ok(())
+    }
+
+    /// Commit a successful broker result only once, against the exact creation
+    /// job registered for this token. No request-supplied server ID is accepted.
+    pub fn attach_created_server(
+        &self,
+        token_id: &str,
+        job_id: &str,
+        server_id: &str,
+        now: i64,
+    ) -> Result<bool, StateError> {
+        if !server_id
+            .strip_prefix("helix:")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id))
+        {
+            return Ok(false);
+        }
+        let mut connection = self.lock()?;
+        let tx = connection.transaction()?;
+        let Some(token)=tx.query_row(
+            &format!("SELECT {COLUMNS} FROM server_api_tokens t JOIN users u ON u.id=t.user_id
+               WHERE t.id=?1 AND t.revoked_at IS NULL AND t.expires_at>?2
+                 AND EXISTS(SELECT 1 FROM server_api_jobs j WHERE j.token_id=t.id AND j.job_id=?3 AND j.server_id='@create')"),
+            params![token_id,now,job_id],record).optional()? else { return Ok(false) };
+        if !token.authorized
+            || !token.permissions.iter().any(|p| p == "create")
+            || token.servers.len() >= 64
+        {
+            return Ok(false);
+        }
+        let mut servers = token.servers;
+        servers.push(server_id.to_owned());
+        servers.sort();
+        servers.dedup();
+        tx.execute(
+            "UPDATE server_api_tokens SET servers=?1 WHERE id=?2",
+            params![servers.join("\n"), token_id],
+        )?;
+        tx.execute(
+            "UPDATE server_api_jobs SET server_id=?1 WHERE token_id=?2 AND job_id=?3",
+            params![server_id, token_id, job_id],
+        )?;
+        super::security::append_audit_detail(
+            &tx,
+            now,
+            Some(&token.user_id),
+            "api_token.server_created",
+            (
+                Some("server"),
+                Some(server_id),
+                "success",
+                &serde_json::json!({"token_id":token_id,"job_id":job_id}).to_string(),
+            ),
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn create_api_token(&self, input: NewApiToken) -> Result<String, StateError> {
@@ -140,7 +262,8 @@ impl StateDatabase {
         if input.name.trim().is_empty()
             || input.name.len() > 80
             || input.name.chars().any(char::is_control)
-            || !valid_values(&input.servers)
+            || !(valid_values(&input.servers)
+                || (input.servers.is_empty() && input.permissions.iter().any(|p| p == "create")))
             || !valid_values(&input.permissions)
             || input.now < 0
             || input.expires_at <= input.now
@@ -192,6 +315,42 @@ impl StateDatabase {
         Ok(query
             .query_map([user_id], record)?
             .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn active_owned_api_token(
+        &self,
+        user_id: &str,
+        id: &str,
+        now: i64,
+    ) -> Result<Option<ApiTokenRecord>, StateError> {
+        Ok(self
+            .lock()?
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM server_api_tokens t JOIN users u ON u.id=t.user_id
+                WHERE t.id=?1 AND t.user_id=?2 AND t.revoked_at IS NULL AND t.expires_at>?3
+                  AND u.status='active' AND u.auth_version=t.auth_version"
+                ),
+                params![id, user_id, now],
+                record,
+            )
+            .optional()?)
+    }
+
+    /// Recheck a credential after waiting. Rotation preserves the token ID.
+    pub fn api_token_is_current(
+        &self,
+        id: &str,
+        verifier: &[u8; 32],
+        now: i64,
+    ) -> Result<bool, StateError> {
+        Ok(self.lock()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM server_api_tokens t JOIN users u ON u.id=t.user_id
+                WHERE t.id=?1 AND t.verifier=?2 AND t.revoked_at IS NULL AND t.expires_at>?3
+                  AND u.status='active' AND u.auth_version=t.auth_version)",
+            params![id, verifier.as_slice(), now],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn revoke_api_token(&self, user_id: &str, id: &str, now: i64) -> Result<bool, StateError> {
@@ -314,5 +473,100 @@ impl StateDatabase {
         )?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWNER: &str = "15cf6706-40bb-4e30-a779-d08b67c8c9d6";
+
+    fn create_token(state: &StateDatabase) -> String {
+        state.lock().unwrap().execute(
+            "INSERT INTO users(id, login_name, display_name, password_phc, password_policy_version,
+                               status, created_at_unix_ms, updated_at_unix_ms)
+             VALUES(?1, 'owner', 'Owner', '$argon2id$unused-test-fixture', 1, 'active', 1, 1)",
+            [OWNER],
+        ).unwrap();
+        state
+            .create_api_token(NewApiToken {
+                user_id: OWNER.into(),
+                auth_version: 1,
+                verifier: [7; 32],
+                name: "test".into(),
+                servers: vec![],
+                permissions: vec!["create".into()],
+                now: 1,
+                expires_at: 100,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn waits_and_reveals_require_a_current_credential() {
+        let temp = crate::private_test_directory("token lifecycle");
+        let db = crate::DatabaseSet::open_for_daemon(temp.path()).unwrap();
+        let state = db.state();
+        let id = create_token(state);
+        let current = |byte, now| state.api_token_is_current(&id, &[byte; 32], now).unwrap();
+        let visible = |owner, now| {
+            state
+                .active_owned_api_token(owner, &id, now)
+                .unwrap()
+                .is_some()
+        };
+        assert!(current(7, 99) && visible(OWNER, 99));
+        assert!(!visible("other", 99));
+        assert!(!current(7, 100) && !visible(OWNER, 100));
+        assert!(state.rotate_api_token(OWNER, &id, &[8; 32], 2).unwrap());
+        assert!(!current(7, 3) && current(8, 3));
+        state
+            .lock()
+            .unwrap()
+            .execute("UPDATE users SET auth_version=auth_version+1", [])
+            .unwrap();
+        assert!(!current(8, 4) && !visible(OWNER, 4));
+    }
+
+    #[test]
+    fn pending_creations_survive_job_churn_and_same_tick_retention() {
+        let temp = crate::private_test_directory("job retention");
+        let db = crate::DatabaseSet::open_for_daemon(temp.path()).unwrap();
+        let state = db.state();
+        let id = create_token(state);
+        state
+            .track_api_token_job(&id, "creating", "@create", 1)
+            .unwrap();
+        state
+            .lock()
+            .unwrap()
+            .execute(
+                "WITH RECURSIVE jobs(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM jobs WHERE n<255)
+             INSERT INTO server_api_jobs SELECT ?1,'job-'||n,'helix:one',2 FROM jobs",
+                [&id],
+            )
+            .unwrap();
+        state
+            .track_api_token_job(&id, "newest", "helix:two", 2)
+            .unwrap();
+        let jobs = state.api_token_jobs(&id).unwrap();
+        assert_eq!(jobs.len(), 256);
+        assert_eq!(state.unclaimed_creation_jobs().unwrap(), ["creating"]);
+        assert_eq!(jobs[0].0, "newest");
+        assert_eq!(state.api_token_job_server("other", "newest").unwrap(), None);
+        assert_eq!(state.api_token_job_server(&id, "job-1").unwrap(), None);
+        assert_eq!(
+            state
+                .api_token_job_server(&id, "creating")
+                .unwrap()
+                .as_deref(),
+            Some("@create")
+        );
+        assert!(
+            state
+                .attach_created_server(&id, "creating", &format!("helix:{OWNER}"), 3)
+                .unwrap()
+        );
     }
 }

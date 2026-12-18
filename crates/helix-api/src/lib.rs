@@ -82,6 +82,7 @@ pub struct ApiState {
     marketplace_media_workers: Arc<tokio::sync::Semaphore>,
     application_request_slots: Arc<tokio::sync::Semaphore>,
     server_token_workers: Arc<tokio::sync::Semaphore>,
+    token_create_dispatch: Arc<tokio::sync::Mutex<()>>,
     pub(crate) dummy_password_phc: Arc<str>,
     pub(crate) attempt_limiter: auth::AttemptLimiter,
     pub(crate) blocking_tasks: BlockingTaskTracker,
@@ -117,6 +118,7 @@ impl ApiState {
             weather_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             marketplace_media_workers: Arc::new(tokio::sync::Semaphore::new(8)),
             server_token_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+            token_create_dispatch: Arc::new(tokio::sync::Mutex::new(())),
             application_request_slots: Arc::new(tokio::sync::Semaphore::new(
                 MAX_CONCURRENT_APPLICATION_REQUESTS,
             )),
@@ -390,6 +392,14 @@ pub fn router(state: ApiState, web_root: PathBuf) -> Result<Router, StaticRootEr
             get(palworld_port_policy).put(set_palworld_port_policy),
         )
         .route("/servers/minecraft", post(create_minecraft))
+        .route(
+            "/servers/minecraft/modpacks/review",
+            post(review_client_pack).layer(DefaultBodyLimit::max(API_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            "/servers/minecraft/modpacks/apply",
+            post(apply_client_pack).layer(DefaultBodyLimit::max(API_BODY_LIMIT_BYTES)),
+        )
         .route("/servers/minecraft/versions", get(list_minecraft_versions))
         .route(
             "/servers/minecraft/modpacks/search",
@@ -443,6 +453,14 @@ pub fn router(state: ApiState, web_root: PathBuf) -> Result<Router, StaticRootEr
         .route(
             "/servers/{instance_id}/appearance/image",
             get(server_appearance_image),
+        )
+        .route(
+            "/servers/{instance_id}/tick-metrics",
+            get(server_tick_metrics),
+        )
+        .route(
+            "/servers/{instance_id}/player-load",
+            post(server_player_load),
         )
         .route("/servers/{instance_id}/logs", get(server_logs))
         .route(
@@ -2546,8 +2564,14 @@ async fn begin_file_upload(
     body: Result<Json<BeginFileUploadBody>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth::validate_post_headers(&headers)?;
-    let Json(body) = body.map_err(auth::map_json_rejection)?;
-    match &body.target {
+    let Json(mut body) = body.map_err(auth::map_json_rejection)?;
+    match &mut body.target {
+        FileUploadTarget::TokenJar { .. } => return Err(ApiError::AuthorizationDenied),
+        FileUploadTarget::ClientPack { owner } => {
+            *owner = auth::require_capability(&state, &headers, "games.manage")
+                .await?
+                .user_id;
+        }
         FileUploadTarget::Directory { .. } => {
             auth::require_capability(&state, &headers, "storage.files.manage").await?;
         }
@@ -2573,7 +2597,7 @@ async fn write_file_upload_chunk(
 ) -> Result<impl IntoResponse, ApiError> {
     auth::validate_post_headers(&headers)?;
     let Json(body) = body.map_err(auth::map_json_rejection)?;
-    require_upload_capability(&state, &headers, body.purpose).await?;
+    require_upload_capability(&state, &headers, body.purpose, &body.upload_id).await?;
     broker_json(
         &state,
         BrokerRequest::WriteFileUploadChunk {
@@ -2593,7 +2617,7 @@ async fn finish_file_upload(
 ) -> Result<impl IntoResponse, ApiError> {
     auth::validate_post_headers(&headers)?;
     let Json(body) = body.map_err(auth::map_json_rejection)?;
-    require_upload_capability(&state, &headers, body.purpose).await?;
+    require_upload_capability(&state, &headers, body.purpose, &body.upload_id).await?;
     broker_json(
         &state,
         BrokerRequest::FinishFileUpload {
@@ -2611,7 +2635,7 @@ async fn abort_file_upload(
 ) -> Result<impl IntoResponse, ApiError> {
     auth::validate_post_headers(&headers)?;
     let Json(body) = body.map_err(auth::map_json_rejection)?;
-    require_upload_capability(&state, &headers, body.purpose).await?;
+    require_upload_capability(&state, &headers, body.purpose, &body.upload_id).await?;
     broker_json(
         &state,
         BrokerRequest::AbortFileUpload {
@@ -2626,14 +2650,32 @@ async fn require_upload_capability(
     state: &ApiState,
     headers: &HeaderMap,
     purpose: FileUploadPurpose,
+    upload_id: &str,
 ) -> Result<(), ApiError> {
     match purpose {
+        FileUploadPurpose::ClientPack => {
+            let user = auth::require_capability(state, headers, "games.manage").await?;
+            require_import_owner(upload_id, &user.user_id)?;
+        }
         FileUploadPurpose::Storage => {
             auth::require_capability(state, headers, "storage.files.manage").await?;
         }
         FileUploadPurpose::CustomJar => {
             auth::require_capability(state, headers, "games.manage").await?;
+            if upload_id.contains('.') {
+                return Err(ApiError::AuthorizationDenied);
+            }
         }
+    }
+    Ok(())
+}
+
+fn require_import_owner(id: &str, owner: &str) -> Result<(), ApiError> {
+    if !id
+        .split_once('.')
+        .is_some_and(|(prefix, _)| prefix == owner)
+    {
+        return Err(ApiError::AuthorizationDenied);
     }
     Ok(())
 }
@@ -3009,6 +3051,42 @@ async fn server_detail(
 ) -> Result<impl IntoResponse, ApiError> {
     auth::require_capability(&state, &headers, "games.view").await?;
     broker_json(&state, BrokerRequest::ServerDetail { instance_id }).await
+}
+
+async fn server_tick_metrics(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    RoutePath(instance_id): RoutePath<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::require_capability(&state, &headers, "games.view").await?;
+    broker_json(&state, BrokerRequest::ServerTickMetrics { instance_id }).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayerLoadBody {
+    players: u8,
+    duration_seconds: u16,
+}
+
+async fn server_player_load(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    RoutePath(instance_id): RoutePath<String>,
+    body: Result<Json<PlayerLoadBody>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::validate_post_headers(&headers)?;
+    auth::require_capability(&state, &headers, "games.manage").await?;
+    let Json(body) = body.map_err(auth::map_json_rejection)?;
+    broker_json(
+        &state,
+        BrokerRequest::ServerPlayerLoad {
+            instance_id,
+            players: body.players,
+            duration_seconds: body.duration_seconds,
+        },
+    )
+    .await
 }
 
 async fn server_logs(
@@ -3840,14 +3918,48 @@ async fn minecraft_modpack_project(
     .await
 }
 
+async fn review_client_pack(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Result<Json<helix_privd::ClientPackReview>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::validate_post_headers(&headers)?;
+    let user = auth::require_capability(&state, &headers, "games.manage").await?;
+    let Json(spec) = body.map_err(auth::map_json_rejection)?;
+    require_import_owner(&spec.source_path, &user.user_id)?;
+    broker_json(&state, BrokerRequest::ReviewClientPack { spec }).await
+}
+
+async fn apply_client_pack(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Result<Json<helix_privd::ClientPackApply>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::validate_post_headers(&headers)?;
+    let user = auth::require_capability(&state, &headers, "games.manage").await?;
+    let Json(spec) = body.map_err(auth::map_json_rejection)?;
+    require_import_owner(&spec.source_path, &user.user_id)?;
+    broker_json(&state, BrokerRequest::ApplyClientPack { spec }).await
+}
+
 async fn create_minecraft_modpack(
     State(state): State<ApiState>,
     headers: HeaderMap,
     body: Result<Json<MinecraftModpackCreateSpec>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth::validate_post_headers(&headers)?;
-    auth::require_capability(&state, &headers, "games.manage").await?;
+    let user = auth::require_capability(&state, &headers, "games.manage").await?;
     let Json(spec) = body.map_err(auth::map_json_rejection)?;
+    if let Some(import) = &spec.client_import {
+        require_import_owner(&import.source_path, &user.user_id)?;
+        if !import
+            .review_id
+            .as_ref()
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(ApiError::InvalidJson);
+        }
+    }
     if spec.network_exposure == ServerNetworkExposure::Public {
         auth::require_capability(&state, &headers, "network.firewall.write").await?;
     }
@@ -4523,6 +4635,147 @@ mod tests {
         .await
         .expect("disconnected job registered");
         worker.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn creating_token_attaches_only_its_successful_job_result() {
+        use std::io::{Read, Write};
+        let temp = private_test_directory("creation broker");
+        let socket = temp.path().join("broker.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let instance = "helix:46b993b8-dc28-4091-bec8-17eeb13fa006";
+        let job = "3c6878de-995e-4046-8046-e00f3ca33651";
+        let worker = std::thread::spawn(move || {
+            for (operation, data) in [
+                ("token_create", json!({"job_id":job,"reused":false})),
+                (
+                    "job_status",
+                    json!({"id":job,"kind":"minecraft_create","status":"running","result":{"instance_id":instance}}),
+                ),
+                (
+                    "job_status",
+                    json!({"id":job,"kind":"minecraft_create","status":"complete","result":{"instance_id":instance}}),
+                ),
+                ("server_detail", json!({"instance_id":instance})),
+                (
+                    "server_tick_metrics",
+                    json!({"tps":20.0,"mspt":1.3,"sampled_at_unix_ms":1234}),
+                ),
+                ("server_player_load", json!({"job_id":"simulated-load"})),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut len = [0; 4];
+                stream.read_exact(&mut len).unwrap();
+                let mut body = vec![0; u32::from_be_bytes(len) as usize];
+                stream.read_exact(&mut body).unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["operation"], operation);
+                if operation == "token_create" {
+                    assert_eq!(request["pending"], json!([]));
+                    let request = &request["request"];
+                    assert_eq!(request["operation"], "create_minecraft");
+                    assert_eq!(request["spec"]["online_mode"], false);
+                    assert_eq!(request["spec"]["level_seed"], "8446");
+                    assert_eq!(request["spec"]["benchmark_minutes"], 15);
+                }
+                let reply = serde_json::to_vec(&json!({"ok":true,"data":data})).unwrap();
+                stream
+                    .write_all(&(reply.len() as u32).to_be_bytes())
+                    .unwrap();
+                stream.write_all(&reply).unwrap();
+            }
+        });
+        let context = test_app_with_state(DatabaseStatus::Ok, |mut state| {
+            state.broker = Some(BrokerClient::new(socket));
+            state
+        })
+        .await;
+        claim_owner(&context, &install_bootstrap(&context)).await;
+        let now = unix_timestamp_ms() as i64;
+        let db = context.databases.state();
+        let owner = db.credential_by_login("owner", now).unwrap().unwrap();
+        let token = OpaqueToken::generate().unwrap();
+        let verifier = *token.verification_hash(TokenDomain::ServerApi).as_bytes();
+        let id = db
+            .create_api_token(helix_state::NewApiToken {
+                user_id: owner.user_id,
+                auth_version: owner.auth_version,
+                verifier,
+                name: "provision".into(),
+                servers: vec![],
+                permissions: vec!["create".into(), "view".into(), "benchmark".into()],
+                now,
+                expires_at: now + 60000,
+            })
+            .unwrap();
+        let send = |body: serde_json::Value| {
+            context.app.clone().oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/v1/automation/server")
+                    .header("Host", "localhost")
+                    .header("Content-Type", "application/json")
+                    .header(
+                        "Authorization",
+                        format!("Bearer {}", token.encode().expose_secret()),
+                    )
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let mut create = json!({"operation":"create_minecraft","spec":{"name":"Test","software":"vanilla","version":"1.21.1","level_seed":"8446","online_mode":false,"network_exposure":"public","memory_mb":1024,"max_players":2,"start_on_boot":false,"eula_accepted":true}});
+        assert_eq!(
+            send(create.clone()).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        create["spec"]["network_exposure"] = json!("loopback");
+        create["spec"]["benchmark_minutes"] = json!(15);
+        assert_eq!(send(create).await.unwrap().status(), StatusCode::OK);
+        let detail = json!({"operation":"server_detail","instance_id":instance});
+        let status = json!({"operation":"job_status","job_id":job});
+        assert_eq!(send(status.clone()).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            send(detail.clone()).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert!(
+            !db.attach_created_server(&id, "other", instance, now)
+                .unwrap()
+        );
+        assert_eq!(send(status).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            db.authenticate_api_token(&verifier, now)
+                .unwrap()
+                .unwrap()
+                .servers,
+            vec![instance]
+        );
+        assert_eq!(send(detail).await.unwrap().status(), StatusCode::OK);
+        let metrics = send(json!({"operation":"server_tick_metrics","instance_id":instance}))
+            .await
+            .unwrap();
+        assert_eq!(response_json(metrics).await["mspt"], 1.3);
+        assert_eq!(send(json!({"operation":"server_player_load","instance_id":instance,"players":2,"duration_seconds":20})).await.unwrap().status(),StatusCode::OK);
+        assert!(
+            db.api_token_jobs(&id)
+                .unwrap()
+                .contains(&("simulated-load".to_owned(), instance.to_owned()))
+        );
+        assert!(
+            !db.attach_created_server(&id, job, "helix:b40a1a02-53cc-4e27-b9b0-81846751bb3c", now)
+                .unwrap()
+        );
+        worker.join().unwrap();
+        assert!(db.api_token_creation_available(&id, now).unwrap());
+        for i in 0..63 {
+            db.track_api_token_job(&id, &format!("pending-{i}"), "@create", now)
+                .unwrap();
+        }
+        assert!(!db.api_token_creation_available(&id, now).unwrap());
+        db.mark_api_token_creation_failed(&id, "pending-7").unwrap();
+        assert!(db.api_token_creation_available(&id, now).unwrap());
+        assert!(!db.api_token_creation_available(&id, now + 60000).unwrap());
     }
 
     #[tokio::test]
@@ -7776,6 +8029,14 @@ mod tests {
             (
                 "/api/v1/files/upload/begin",
                 json!({
+                    "target": { "kind": "client_pack" },
+                    "name": "client.zip",
+                    "expected_size": 65536
+                }),
+            ),
+            (
+                "/api/v1/files/upload/begin",
+                json!({
                     "target": { "kind": "custom_jar" },
                     "name": "server.jar",
                     "expected_size": 32768
@@ -8071,6 +8332,7 @@ mod tests {
         let paths = [
             "/api/v1/servers/example/settings",
             "/api/v1/servers/example/actions",
+            "/api/v1/servers/example/player-load",
             "/api/v1/servers/minecraft",
             "/api/v1/servers/migrate/preflight",
             "/api/v1/servers/migrate",

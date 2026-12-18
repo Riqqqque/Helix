@@ -18,9 +18,9 @@ and the recovery design in
 Helix assumes:
 
 - **Your LAN is trusted, but not every device on it is.** Anyone who can reach
-  the dashboard port still needs your password. The dashboard uses plain HTTP,
-  so someone who can watch your LAN traffic could read a session. That is why
-  Helix stays on a network you control.
+  the dashboard port still needs your password. [Verify the gateway certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
+  before signing in. HTTPS protects traffic to the verified gateway. Keep
+  the dashboard on a network you control.
 - **The browser is untrusted input.** Every request is checked on the server.
   Hiding a button in the UI is never what stops an action.
 - **Game servers, plugins, mods, and downloads may be hostile.** They run in
@@ -58,7 +58,7 @@ owner exists, setup tokens are disabled for good.
 every other session and invalidates every server API token.
 
 **Sessions** are random tokens; only a hash is stored. The `helix_session`
-cookie is `HttpOnly`, host-only, and `SameSite=Strict`. By default a session ends
+cookie is `Secure` at the gateway, `HttpOnly`, host-only and `SameSite=Strict`. By default a session ends
 after 30 minutes idle or 8 hours total. Settings can turn that expiry off, so a
 session lasts until you log out or change your password, capped at 400 days.
 

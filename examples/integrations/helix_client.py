@@ -11,6 +11,7 @@ import json
 import re
 import math
 import os
+from pathlib import Path
 import shutil
 import stat as file_stat
 import subprocess
@@ -595,6 +596,88 @@ class HelixTokenClient(HelixClient):
         if self._api_token is None:
             raise ValueError("This token client is closed")
         return self.request("POST", "/api/v1/automation/server", {"operation": operation, **fields})
+
+    def create_server(self, game, spec):
+        """Submit a new instance once. Pass the dashboard's typed creation spec."""
+        if not isinstance(spec, dict) or "instance_id" in spec:
+            raise ValueError("A creation spec must be an object without instance_id")
+        if game in ("minecraft", "minecraft_modpack", "vrising", "valheim", "terraria", "palworld"):
+            return self.execute("create_" + game, spec=spec)
+        if game in ("satisfactory", "project_zomboid", "seven_days_to_die", "rust",
+                    "sons_of_the_forest", "factorio", "dont_starve_together", "vintage_story", "hytale"):
+            return self.execute("create_game", game=game, spec=spec)
+        raise ValueError("Unsupported creation target")
+
+    def create_benchmark(self, spec, *, minutes=30, modpack=False):
+        """Submit a private, expiring Minecraft server for a local test."""
+        if type(minutes) is not int or not 5 <= minutes <= 180:
+            raise ValueError("Benchmark lifetime must be 5 to 180 minutes")
+        return self.create_server("minecraft_modpack" if modpack else "minecraft", {
+            **spec, "benchmark_minutes": minutes, "online_mode": False,
+            "network_exposure": "loopback", "start_on_boot": False,
+        })
+
+    def tick_metrics(self, server_id):
+        """Request a fresh server sample. Missing metrics must not be counted as zero."""
+        return self.execute("server_tick_metrics", instance_id=server_id)
+
+    def player_load(self, server_id, *, players, duration_seconds):
+        """Start one bounded simulated-player job, returning its job ID response."""
+        if type(players) is not int or not 1 <= players <= 16:
+            raise ValueError("Choose 1 to 16 simulated players")
+        if type(duration_seconds) is not int or not 10 <= duration_seconds <= 300:
+            raise ValueError("Choose 10 to 300 seconds of simulated load")
+        return self.execute("server_player_load", instance_id=server_id,
+                            players=players, duration_seconds=duration_seconds)
+
+    def upload_creation_file(self, path):
+        """Stream a client pack ZIP or custom server JAR and return its opaque source_path."""
+        waits = 2
+
+        def upload(operation, **fields):
+            # The API rejects this exact limit before dispatch. A full 2 GiB
+            # pack can cross two 600-request windows on a fast connection.
+            nonlocal waits
+            while True:
+                try:
+                    return self.execute(operation, **fields)
+                except HelixError as error:
+                    if error.status != 429 or error.code != "token_rate_limited" or not waits:
+                        raise
+                    waits -= 1
+                    time.sleep(60)
+
+        path = Path(path)
+        purpose = {".zip": "client_pack", ".jar": "custom_jar"}.get(path.suffix.lower())
+        if purpose is None or not path.is_file() or path.is_symlink():
+            raise ValueError("Choose a regular ZIP or JAR file")
+        with path.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            start = upload("begin_file_upload", target={"kind": purpose}, name=path.name, expected_size=size)
+            upload_id = start["upload_id"]
+            try:
+                chunk_bytes = start["max_chunk_bytes"]
+                if start["purpose"] != purpose or not 0 < chunk_bytes <= 2 * 1024 * 1024:
+                    raise HelixError(200, "invalid_upload_response")
+                offset = 0
+                while offset < size:
+                    data = source.read(min(size - offset, chunk_bytes))
+                    if not data:
+                        raise HelixError(None, "upload_source_changed")
+                    result = upload("write_file_upload_chunk", upload_id=upload_id, purpose=purpose,
+                                    offset=offset, data_base64=base64.b64encode(data).decode("ascii"))
+                    offset += len(data)
+                    if result["bytes_written"] != offset:
+                        raise HelixError(200, "invalid_upload_response")
+                if source.read(1):
+                    raise HelixError(None, "upload_source_changed")
+                return upload("finish_file_upload", upload_id=upload_id, purpose=purpose)["path"]
+            except Exception:
+                try:
+                    self.execute("abort_file_upload", upload_id=upload_id, purpose=purpose)
+                except HelixError:
+                    pass
+                raise
 
     def server_capabilities(self, server_id):
         return self.execute("server_capabilities", instance_id=server_id)

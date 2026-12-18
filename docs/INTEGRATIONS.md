@@ -35,8 +35,9 @@ do not share an owner login with a tool that should manage only one server.
 
 Use a trusted private connection. The reference client verifies TLS, rejects
 redirects, ignores ambient proxy settings and keeps credentials in memory.
-Loopback HTTP is supported for local use or an SSH tunnel. Plain HTTP to a
-private IP requires explicit opt-in and is still unencrypted on that network.
+On the private gateway, always use HTTPS. [Verify the certificate](CONTAINER-DEPLOYMENT.md#verify-the-gateway-certificate)
+and configure your client's trust store before providing credentials. Direct
+loopback HTTP support in the reference client is for isolated local tests.
 The dashboard's public TLS/proxy support remains a separate release gate.
 
 ## Working example
@@ -50,8 +51,8 @@ modify anything.
 from getpass import getpass
 from helix_client import HelixClient
 
-# Example: an existing SSH tunnel to the private Helix entry point.
-client = HelixClient("http://127.0.0.1:3100")
+# Use the configured HTTPS address and a verified trust store.
+client = HelixClient("https://192.0.2.10:3100")
 client.login(input("Helix login: "), getpass("Helix password: "))
 try:
     print(client.discovery()["capabilities"])
@@ -61,9 +62,7 @@ finally:
     client.logout()
 ```
 
-For direct private-LAN HTTP, construct it with
-`HelixClient("http://192.168.1.20:3100", allow_private_http=True)` instead.
-That address is an example, not an installation default. Passwords must not
+The address is an example. Passwords must never
 be command-line arguments, source-code constants, committed files or logs.
 
 ## Choosing the right server
