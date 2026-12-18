@@ -113,13 +113,13 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - >-
+        - |-
           if [ -x /docker-entrypoint.d/15-helix-tls.envsh ]; then
-            curl -fsS --noproxy '*' --max-time 4 --cacert /var/lib/helix-tls/identity/cert.pem
-            --resolve "$${HELIX_GATEWAY_HOST}:3000:127.0.0.1"
+            curl -fsS --noproxy '*' --max-time 4 --cacert /var/lib/helix-tls/identity/cert.pem \
+            --resolve "$${HELIX_GATEWAY_HOST}:3000:127.0.0.1" \
             "https://$${HELIX_GATEWAY_HOST}:3000/gateway-healthz";
           else
-            wget -q -O /dev/null --header="Host: $${HELIX_GATEWAY_HOST}"
+            wget -q -O /dev/null --header="Host: $${HELIX_GATEWAY_HOST}" \
             http://127.0.0.1:3000/gateway-healthz;
           fi
       interval: 15s
