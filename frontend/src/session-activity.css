@@ -1,0 +1,69 @@
+.login-actions,
+.login-history li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.login-actions {
+  justify-content: space-between;
+}
+
+.login-actions h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.login-history {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.login-history li {
+  padding: 12px 14px;
+}
+
+.login-history li + li {
+  border-top: 1px solid var(--line);
+}
+
+.login-history strong {
+  flex: 1 1 108px;
+}
+
+.login-history div {
+  flex: 1 1 136px;
+  font-size: 11px;
+}
+
+.login-history time {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.login-here,
+.login-outcome--success {
+  color: var(--accent);
+}
+
+.login-outcome {
+  text-transform: capitalize;
+  font-size: 11px;
+}
+
+.login-outcome--denied {
+  color: var(--warning);
+}
+
+.login-outcome--error {
+  color: var(--danger);
+}

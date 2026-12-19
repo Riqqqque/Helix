@@ -1,0 +1,19 @@
+.home-services { display: grid; gap: 12px; font-size: 13px; }
+.home-services p { margin: 0; color: var(--muted); line-height: 1.5; }
+.home-services label { display: grid; gap: 6px; }
+.home-services__row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.home-services__row div { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.home-services__row div span { color: var(--muted); font-size: 12px; }
+.home-service-icon { display: inline-grid; width: 32px; height: 32px; }
+.home-service-icon svg { width: 100%; height: 100%; }
+.home-service-status { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+@container (max-height: 108px) and (max-width: 234px) {
+  .home-service-status { display: none; }
+}

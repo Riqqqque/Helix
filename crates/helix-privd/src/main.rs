@@ -60,6 +60,11 @@ use hub::{Hub, HubConfig};
 #[cfg(target_os = "linux")]
 use native::{NativeConfig, NativeManager};
 #[cfg(target_os = "linux")]
+enum BackupTask {
+    Verify,
+    Restore,
+}
+#[cfg(target_os = "linux")]
 use network::{GamePortMapping, NetworkConfig, NetworkManager, exposure_ports};
 #[cfg(target_os = "linux")]
 use packages::{PackageConfig, PackageManager};
@@ -212,6 +217,17 @@ struct ResolvedMigrate {
     amp_instance_name: Option<String>,
     source_game_port: Option<u16>,
     source_start_on_boot: bool,
+}
+
+#[cfg(target_os = "linux")]
+enum ServerTrial {
+    Modpack {
+        installed_version_id: String,
+        version_id: String,
+    },
+    Clone {
+        include_world: bool,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -435,6 +451,9 @@ impl BrokerContext {
         };
         let result = match request {
             BrokerRequest::HostInventory {} => inventory::collect().and_then(to_value),
+            BrokerRequest::DriveInventory { temperatures } => {
+                inventory::drives::collect(temperatures).and_then(to_value)
+            }
             BrokerRequest::NetworkInventory {} => self.network_inventory(),
             BrokerRequest::GlobeSnapshot {} => self.globe_snapshot(),
             BrokerRequest::GamePortPolicy { game } => self
@@ -757,7 +776,11 @@ impl BrokerContext {
             BrokerRequest::RestoreBackup {
                 instance_id,
                 backup_id,
-            } => self.start_restore_job(instance_id, backup_id),
+            } => self.start_restore_job(instance_id, backup_id, BackupTask::Restore),
+            BrokerRequest::VerifyBackup {
+                instance_id,
+                backup_id,
+            } => self.start_restore_job(instance_id, backup_id, BackupTask::Verify),
             BrokerRequest::TrashBackup {
                 instance_id,
                 backup_id,
@@ -873,6 +896,21 @@ impl BrokerContext {
             BrokerRequest::ChangeNativeRuntime { instance_id, spec } => {
                 self.start_runtime_job(instance_id, spec)
             }
+            BrokerRequest::PreviewModpackUpdate {
+                instance_id,
+                installed_version_id,
+                version_id,
+            } => self.start_server_trial(
+                instance_id,
+                ServerTrial::Modpack {
+                    installed_version_id,
+                    version_id,
+                },
+            ),
+            BrokerRequest::CloneServerTrial {
+                instance_id,
+                include_world,
+            } => self.start_server_trial(instance_id, ServerTrial::Clone { include_world }),
             BrokerRequest::ServerTransferPreflight {
                 instance_id,
                 target_id,
@@ -2080,6 +2118,77 @@ impl BrokerContext {
         Ok(json!({"job_id": job_id, "reused": false}))
     }
 
+    fn start_server_trial(
+        self: &Arc<Self>,
+        instance_id: String,
+        trial: ServerTrial,
+    ) -> Result<Value, String> {
+        self.native_manager(&instance_id)?;
+        if instance_id.len() > 128 {
+            return Err("Invalid server ID.".into());
+        }
+        let (kind, completion) = match &trial {
+            ServerTrial::Modpack {
+                installed_version_id,
+                version_id,
+            } => {
+                if [installed_version_id, version_id].iter().any(|id| {
+                    id.is_empty()
+                        || id.len() > 64
+                        || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                }) || installed_version_id == version_id
+                {
+                    return Err("Choose a different, valid catalog release to test.".into());
+                }
+                (
+                    "server_modpack_preview",
+                    "Fresh-world trial passed. Update not installed.",
+                )
+            }
+            ServerTrial::Clone { .. } => (
+                "server_clone_trial",
+                "Startup checks passed. Temporary clone removed.",
+            ),
+        };
+        let (job_id, _) = self.queue_job(kind, Some(&format!("server:{instance_id}")), None)?;
+        let context = Arc::clone(self);
+        let worker = job_id.clone();
+        if thread::Builder::new()
+            .name(format!("server-trial-{}", &job_id[..8]))
+            .spawn(move || {
+                context.update_job(&worker, |job| {
+                    job.status = JobState::Running;
+                    job.stage = "Checking the stopped server".to_owned();
+                    job.progress_percent = 1;
+                });
+                let result = context.native_manager(&instance_id).and_then(|native| {
+                    let progress =
+                        |stage: &str, percent| context.report_job_progress(&worker, stage, percent);
+                    match trial {
+                        ServerTrial::Modpack {
+                            installed_version_id,
+                            version_id,
+                        } => native.preview_modpack_update(
+                            &instance_id,
+                            &installed_version_id,
+                            &version_id,
+                            &progress,
+                        ),
+                        ServerTrial::Clone { include_world } => {
+                            native.clone_server_trial(&instance_id, include_world, &progress)
+                        }
+                    }
+                });
+                context.finish_job(&worker, result, completion)
+            })
+            .is_err()
+        {
+            self.finish_job(&job_id, Err("Could not start the server trial.".into()), "");
+            return Err("Could not start the server trial.".into());
+        }
+        Ok(json!({"job_id":job_id}))
+    }
+
     fn start_transfer_job(
         self: &Arc<Self>,
         instance_id: String,
@@ -2286,6 +2395,7 @@ impl BrokerContext {
         self: &Arc<Self>,
         instance_id: String,
         backup_id: String,
+        task: BackupTask,
     ) -> Result<Value, String> {
         let native = Arc::clone(
             self.native
@@ -2296,9 +2406,21 @@ impl BrokerContext {
             return Err("backups can be restored only to Helix-owned servers".to_owned());
         }
         let resource_key = format!("server:{instance_id}");
-        let reuse_key = format!("restore:{backup_id}");
-        let (job_id, reused) =
-            self.queue_job("server_restore", Some(&resource_key), Some(&reuse_key))?;
+        let (kind, reuse_key, stage, done) = match task {
+            BackupTask::Restore => (
+                "server_restore",
+                format!("restore:{backup_id}"),
+                "Creating a safety backup and restoring files",
+                "Restore complete",
+            ),
+            BackupTask::Verify => (
+                "backup_verify",
+                format!("verify:{backup_id}"),
+                "Checking backup identity and definition",
+                "Archive and definition checked",
+            ),
+        };
+        let (job_id, reused) = self.queue_job(kind, Some(&resource_key), Some(&reuse_key))?;
         if reused {
             return Ok(json!({"job_id": job_id, "reused": true}));
         }
@@ -2309,11 +2431,18 @@ impl BrokerContext {
             .spawn(move || {
                 context.update_job(&worker_job_id, |job| {
                     job.status = JobState::Running;
-                    job.stage = "Creating a safety backup and restoring files".to_owned();
+                    job.stage = stage.to_owned();
                     job.progress_percent = 10;
                 });
-                let result = native.restore_backup(&instance_id, &backup_id);
-                context.finish_job(&worker_job_id, result, "Restore complete");
+                let result = match task {
+                    BackupTask::Restore => native.restore_backup(&instance_id, &backup_id),
+                    BackupTask::Verify => {
+                        native.verify_backup(&instance_id, &backup_id, |message| {
+                            context.report_job_progress(&worker_job_id, message, 40);
+                        })
+                    }
+                };
+                context.finish_job(&worker_job_id, result, done);
             })
             .is_err()
         {

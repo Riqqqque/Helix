@@ -1,8 +1,8 @@
 # Calcite for Minecraft Java Edition
 
 [Calcite](https://calcitemc.com/) is a Minecraft Java Edition server written in
-[Calx](https://github.com/ellipog/calx). Helix 1.17.0 uses the official
-[ellipog/Calcite nightly from December 14, 2026](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-14).
+[Calx](https://github.com/ellipog/calx). Helix 1.18.0 uses the official
+[ellipog/Calcite nightly from December 17, 2026](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-17).
 Players connect with **Minecraft Java Edition 26.4**. The server runs without
 a JVM.
 
@@ -80,9 +80,14 @@ the Helix API resolves to the same pinned nightly.
 | Setting | Value |
 | --- | --- |
 | Minecraft | `26.4` |
-| Calcite release | `nightly-2026-12-14` |
+| Calcite release | `nightly-2026-12-17` |
 | Image | `ghcr.io/ellipog/calcite` |
-| Image index | `sha256:b5e69e5d5fe835ec611e83cb6df6887071b084fa5193575c27edf41547af9412` |
+| Image index | `sha256:4f4d81e7a79504e208f10ad4bf14a90d030b62d9b3a858ef8f3894e9a2f94e37` |
+
+On older x86-64 hosts without the v3 instruction set, Helix uses the
+same nightly's Legacy image, pinned at
+`sha256:026b0f7a7b4710c8cce160e72118e69fc4c81a591860a024b82d51c2a1a412b6`.
+Existing worlds retain their original runtime.
 
 See [the broker pin](https://github.com/Riqqqque/Helix/blob/main/crates/helix-privd/src/native/calcite.rs),
 [dashboard API fields](https://github.com/Riqqqque/Helix/wiki/Dashboard-API-Reference#calcite-creation)

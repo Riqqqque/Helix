@@ -1,0 +1,209 @@
+.crash-doctor,
+.crash-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  font-size: 13px;
+}
+
+.crash-doctor p,
+.crash-doctor h3 {
+  margin: 0;
+}
+
+.crash-doctor p,
+.crash-context span,
+.crash-summary span,
+.crash-evidence,
+.crash-file span {
+  color: var(--muted);
+}
+
+.crash-context,
+.crash-summary,
+.crash-finding header,
+.crash-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.crash-context > div,
+.crash-file {
+  display: grid;
+  gap: 3px;
+}
+
+.crash-context > div {
+  min-width: 0;
+}
+
+.crash-context strong,
+.crash-summary strong {
+  font-size: 15px;
+}
+
+.crash-context svg,
+.crash-file strong {
+  color: var(--accent);
+}
+
+.crash-sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.crash-sources .button {
+  min-height: 40px;
+}
+
+.crash-file {
+  grid-column: 1 / -1;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px dashed var(--line-strong);
+  cursor: pointer;
+  font: inherit;
+  text-align: center;
+  transition: border-color 120ms;
+}
+
+.crash-file:hover,
+.crash-file.is-dragging {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.crash-file > * {
+  pointer-events: none;
+}
+
+.crash-advice {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.crash-advice details + details {
+  border-top: 1px solid var(--line);
+}
+
+.crash-advice summary {
+  padding: 12px 14px;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.crash-advice summary span {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.crash-advice p,
+.crash-metrics {
+  padding: 0 14px 12px;
+}
+
+.crash-advice p.crash-difference {
+  color: var(--warning);
+}
+
+.crash-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.crash-metrics strong {
+  display: block;
+  color: var(--text);
+  font-size: 16px;
+}
+
+.crash-status {
+  justify-content: flex-start;
+  color: var(--muted);
+}
+
+.crash-doctor [role="alert"] {
+  color: var(--danger);
+}
+
+.crash-results {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.crash-finding {
+  --signal: var(--warning);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 14px 16px;
+}
+
+.crash-finding--failure {
+  --signal: var(--danger);
+}
+
+.crash-finding--performance {
+  --signal: var(--accent);
+}
+
+.crash-finding header span {
+  color: var(--signal);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.crash-finding header small,
+.crash-summary span,
+.crash-file span,
+.crash-context span,
+.crash-evidence {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.crash-finding h3 {
+  margin: 6px 0 2px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.crash-mods,
+.crash-finding p {
+  margin-top: 8px;
+}
+
+.crash-mods code {
+  background: var(--surface-raised);
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: var(--accent);
+}
+
+.crash-mods + .crash-evidence {
+  margin-top: 6px;
+}
+
+@media (max-width: 560px) {
+  .crash-sources {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .crash-finding {
+    padding: 12px;
+  }
+}

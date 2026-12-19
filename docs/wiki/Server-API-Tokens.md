@@ -21,7 +21,10 @@ For the wider picture, see [API and Integrations](https://github.com/Riqqqque/He
    **Never (until revoked)**.
 4. Tick the servers it may manage. **Select all** ticks every server. Each
    server shows its exact ID (`helix:…`) under its name.
-5. Leave **Full access** on, or turn it off and tick individual permissions.
+5. New tokens start with **View** and expire in seven days. Choose a limited
+   preset or tick individual permissions. Presets clear creation and simulation
+   permissions and cap the proposed lifetime at seven days. Review the selected
+   server IDs and lifetime before issuing. Enable **Full access** only when required.
    Enable **Create servers** separately to provision new instances. This lets you
    leave the initial server list empty. Reserve at least one of the 64 slots for a new server.
 6. Choose **Create token** and copy the value.

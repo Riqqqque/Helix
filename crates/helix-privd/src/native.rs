@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 mod analytics;
 mod archives;
+mod check_backup;
 use archives::*;
 #[cfg(test)]
 mod backup_catalog_tests;
@@ -51,6 +52,7 @@ mod hytale;
 mod import_review;
 mod import_trial;
 mod inventory;
+mod loader_versions;
 mod marketplace;
 mod modpacks;
 mod operations;
@@ -325,6 +327,10 @@ impl InstanceManifest {
 
     fn is_pumpkin(&self) -> bool {
         matches!(self.software, MinecraftSoftware::Pumpkin) && self.is_minecraft()
+    }
+
+    fn uses_minecraft_rcon(&self) -> bool {
+        self.is_minecraft() && (!self.is_pumpkin() || self.artifact_url.ends_with("-musl"))
     }
 
     fn artifact_name(&self) -> &'static str {
@@ -1784,8 +1790,9 @@ impl NativeManager {
             MinecraftSoftware::Leaves => (true, self.leaves_installable_versions()?),
             MinecraftSoftware::Fabric => (true, self.fabric_published_versions()?),
             MinecraftSoftware::Quilt => (true, self.quilt_published_versions()?),
-            MinecraftSoftware::Forge => (true, self.forge_published_versions()?),
-            MinecraftSoftware::NeoForge => (true, self.neoforge_published_versions()?),
+            MinecraftSoftware::Forge | MinecraftSoftware::NeoForge => {
+                return self.loader_versions(software)?.response(software);
+            }
             MinecraftSoftware::Pufferfish => (true, self.pufferfish_published_versions()?),
             MinecraftSoftware::Vanilla => (true, self.vanilla_release_versions()?),
             MinecraftSoftware::Custom => (false, self.vanilla_release_versions()?),
@@ -1977,7 +1984,7 @@ impl NativeManager {
         } else if matches!(manifest.kind, GameKind::Hytale) {
             capabilities.insert(0, "console");
         }
-        let tps = if state.running && manifest.is_minecraft() {
+        let tps = if state.running && manifest.uses_minecraft_rcon() {
             self.load_tps_map(&[(
                 manifest.id.clone(),
                 manifest.rcon_port,
@@ -2097,7 +2104,7 @@ impl NativeManager {
             "game": manifest.kind_slug(), "actions": actions,
             "files": true, "file_actions": crate::server_files::ACTIONS,
             "file_mutations_require_stopped": false, "file_changes_staged_while_running": true, "max_upload_bytes": crate::server_files::MAX_UPLOAD,
-            "max_chunk_bytes": crate::server_files::CHUNK, "console_commands": manifest.is_minecraft(),
+            "max_chunk_bytes": crate::server_files::CHUNK, "console_commands": manifest.uses_minecraft_rcon(),
             "settings": manifest.is_minecraft(), "logs": true, "backups": true, "backup_download": true,
             "valheim_management": manifest.is_valheim(),
             "runtime_changes": manifest.is_minecraft() && !fixed_runtime, "server_scoped_credentials": true}),
@@ -2463,6 +2470,12 @@ impl NativeManager {
             return Err("start the server before using its console".to_owned());
         }
         let archive = self.ensure_console_archiver(&manifest)?;
+        if !manifest.uses_minecraft_rcon() {
+            return Err(
+                "This Pumpkin release has a read-only log console. It no longer includes RCON."
+                    .into(),
+            );
+        }
         let response = rcon_command(manifest.rcon_port, &manifest.rcon_password, command)?;
         let mut history_recorded = false;
         if let Ok(mut archive) = archive.lock()
@@ -2781,6 +2794,8 @@ impl NativeManager {
         let root = self.backup_path(&manifest.id)?;
         let mut backups = Vec::new();
         let mut ids = HashSet::new();
+        let checks = check_backup::load_checks(&root);
+        let checked: HashMap<_, _> = checks.iter().map(|entry| (&entry.id, entry)).collect();
         let mut backups_truncated = false;
         if root.is_dir() {
             for entry in fs::read_dir(&root)
@@ -2801,13 +2816,21 @@ impl NativeManager {
                     backups_truncated = true;
                     break;
                 }
+                let definition = fs::symlink_metadata(root.join(format!("{id}.json")))
+                    .ok()
+                    .filter(|meta| meta.is_file() && meta.len() > 0);
+                let verified = definition.as_ref().and_then(|meta| {
+                    checked
+                        .get(&id)
+                        .and_then(|receipt| receipt.checked_at(&metadata, meta))
+                });
                 backups.push(json!({
                     "id": id,
                     "created_at_unix_ms": id.parse::<u64>().unwrap_or(0),
                     "size_bytes": metadata.len(),
                     "compression": backup_compression(&path),
-                    "definition_present": fs::symlink_metadata(root.join(format!("{id}.json")))
-                        .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() > 0)
+                    "definition_present": definition.is_some(),
+                    "checked_at_unix_ms": verified
                 }));
                 if !ids.insert(id) {
                     return Err("multiple archives share a backup ID".to_owned());
@@ -4148,7 +4171,7 @@ impl NativeManager {
             let calcite = artifact.software == MinecraftSoftware::Calcite;
             let artifact_sha256 = if calcite {
                 // Docker verifies the image by digest. No binary lives in the writable world folder.
-                self.docker(["pull", calcite::IMAGE], 600)?;
+                self.docker(["pull", calcite::image()], 600)?;
                 calcite::image_digest()?.to_owned()
             } else {
                 let path = data_path.join(if pumpkin { "pumpkin" } else { "server.jar" });
@@ -4188,9 +4211,9 @@ impl NativeManager {
                 48,
             );
             let runtime_image = if calcite {
-                calcite::IMAGE.to_owned()
+                calcite::image().to_owned()
             } else if pumpkin {
-                self.pumpkin_runtime()?
+                self.pumpkin_runtime(&artifact.url)?
             } else {
                 self.resolve_runtime_image(artifact.java_version)?
             };
@@ -5513,7 +5536,8 @@ impl NativeManager {
         requested_version: &str,
     ) -> Result<Artifact, String> {
         let (version, build) = if requested_version.eq_ignore_ascii_case("latest") {
-            self.latest_stable_fill_build(software, project)?
+            let versions = self.fill_published_versions(project)?;
+            self.latest_stable_fill_build(software, project, &versions)?
         } else {
             validate_version(requested_version)?;
             let version = requested_version.to_owned();
@@ -5585,25 +5609,21 @@ impl NativeManager {
         &self,
         software: MinecraftSoftware,
         project: &str,
+        versions: &[String],
     ) -> Result<(String, Value), String> {
-        let project_data = self.fetch_json(
-            &format!("https://fill.papermc.io/v3/projects/{project}"),
-            &["fill.papermc.io"],
-        )?;
-        let versions = fill_project_versions(&project_data);
         if versions.is_empty() {
             return Err(format!(
                 "{} did not report any supported Minecraft versions",
                 software_name(software)
             ));
         }
-        for version in versions.into_iter().take(16) {
+        for version in versions.iter().take(16) {
             let builds = self.fetch_json(
                 &format!("https://fill.papermc.io/v3/projects/{project}/versions/{version}/builds"),
                 &["fill.papermc.io"],
             )?;
             if let Some(build) = stable_fill_build(&builds) {
-                return Ok((version, build));
+                return Ok((version.clone(), build));
             }
         }
         Err(format!(
@@ -5613,7 +5633,9 @@ impl NativeManager {
     }
 
     fn resolve_fabric(&self, requested_version: &str) -> Result<Artifact, String> {
-        let (version, version_data) = self.minecraft_version_metadata(requested_version)?;
+        let game =
+            resolve_requested_version(requested_version, &self.fabric_published_versions()?)?;
+        let (version, version_data) = self.minecraft_version_metadata(&game)?;
         let loaders = self.fetch_json(
             &format!("https://meta.fabricmc.net/v2/versions/loader/{version}"),
             &["meta.fabricmc.net"],
@@ -5698,86 +5720,16 @@ impl NativeManager {
         Ok(bounded_version_list(fabric_stable_game_versions(&games)))
     }
 
-    fn forge_published_versions(&self) -> Result<Vec<String>, String> {
-        let promotions = self.fetch_json(
-            "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json",
-            &["files.minecraftforge.net"],
-        )?;
-        let mut versions = forge_promo_versions(&promotions);
-        versions.retain(|version| minecraft_at_least(version, 12));
-        Ok(bounded_version_list(versions))
-    }
-
     fn resolve_forge(&self, requested_version: &str) -> Result<Artifact, String> {
-        let versions = self.forge_published_versions()?;
-        let version = resolve_requested_version(requested_version, &versions)?;
-        if !minecraft_at_least(&version, 12) {
-            return Err(
-                "Helix creates Forge servers for Minecraft 1.12 and newer; older Forge modpacks install from their pack"
-                    .to_owned(),
-            );
-        }
-        let promotions = self.fetch_json(
-            "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json",
-            &["files.minecraftforge.net"],
-        )?;
-        let forge_build = forge_promo_build(&promotions, &version)?;
-        let (_, version_data) = self.minecraft_version_metadata(&version)?;
-        let java_version = version_data
-            .pointer("/javaVersion/majorVersion")
-            .and_then(Value::as_u64)
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or_else(|| fallback_java_version(&version));
-        let url = forge_installer_url(&version, &forge_build);
-        require_https_host(&url, &["maven.minecraftforge.net"])?;
-        Ok(Artifact {
-            software: MinecraftSoftware::Forge,
-            version,
-            build: forge_build,
-            java_version,
-            url,
-            local_source: None,
-            expected_hash: None,
-            install_server: true,
-        })
-    }
-
-    fn neoforge_published_versions(&self) -> Result<Vec<String>, String> {
-        let catalog = self.fetch_json(
-            "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge",
-            &["maven.neoforged.net"],
-        )?;
-        Ok(bounded_version_list(neoforge_game_versions(&catalog)))
+        let catalog = self.loader_versions(MinecraftSoftware::Forge)?;
+        let (game, loader) = catalog.resolve(requested_version)?;
+        self.resolve_pinned_forge(game, loader)
     }
 
     fn resolve_neoforge(&self, requested_version: &str) -> Result<Artifact, String> {
-        let versions = self.neoforge_published_versions()?;
-        let version = resolve_requested_version(requested_version, &versions)?;
-        let catalog = self.fetch_json(
-            "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge",
-            &["maven.neoforged.net"],
-        )?;
-        let loader = neoforge_loader_for_game(&catalog, &version)?;
-        let (_, version_data) = self.minecraft_version_metadata(&version)?;
-        let java_version = version_data
-            .pointer("/javaVersion/majorVersion")
-            .and_then(Value::as_u64)
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or_else(|| fallback_java_version(&version));
-        let url = format!(
-            "https://maven.neoforged.net/releases/net/neoforged/neoforge/{loader}/neoforge-{loader}-installer.jar"
-        );
-        require_https_host(&url, &["maven.neoforged.net"])?;
-        Ok(Artifact {
-            software: MinecraftSoftware::NeoForge,
-            version,
-            build: loader,
-            java_version,
-            url,
-            local_source: None,
-            expected_hash: None,
-            install_server: true,
-        })
+        let catalog = self.loader_versions(MinecraftSoftware::NeoForge)?;
+        let (game, loader) = catalog.resolve(requested_version)?;
+        self.resolve_pinned_neoforge(game, loader)
     }
 
     fn pufferfish_published_versions(&self) -> Result<Vec<String>, String> {
@@ -5860,6 +5812,7 @@ impl NativeManager {
     ) -> Result<Artifact, String> {
         validate_version(minecraft_version)?;
         validate_version(loader)?;
+        loader_versions::check_neoforge_pin(minecraft_version, loader)?;
         let (_, version_data) = self.minecraft_version_metadata(minecraft_version)?;
         let java_version = version_data
             .pointer("/javaVersion/majorVersion")
@@ -5881,26 +5834,8 @@ impl NativeManager {
     }
 
     fn resolve_purpur(&self, requested_version: &str) -> Result<Artifact, String> {
-        let project =
-            self.fetch_json("https://api.purpurmc.org/v2/purpur", &["api.purpurmc.org"])?;
-        let version = if requested_version.eq_ignore_ascii_case("latest") {
-            project
-                .pointer("/metadata/current")
-                .and_then(Value::as_str)
-                .filter(|version| validate_version(version).is_ok())
-                .ok_or_else(|| "Purpur did not report a current release".to_owned())?
-                .to_owned()
-        } else {
-            validate_version(requested_version)?;
-            requested_version.to_owned()
-        };
-        if !project
-            .get("versions")
-            .and_then(Value::as_array)
-            .is_some_and(|versions| versions.iter().any(|item| item.as_str() == Some(&version)))
-        {
-            return Err(format!("Purpur does not publish Minecraft {version}"));
-        }
+        let version =
+            resolve_requested_version(requested_version, &self.purpur_published_versions()?)?;
         let version_data = self.fetch_json(
             &format!("https://api.purpurmc.org/v2/purpur/{version}"),
             &["api.purpurmc.org"],
@@ -6073,18 +6008,14 @@ impl NativeManager {
         project: &str,
     ) -> Result<Vec<String>, String> {
         let versions = self.fill_published_versions(project)?;
-        let Ok((latest, _)) = self.latest_stable_fill_build(software, project) else {
-            return Ok(versions);
-        };
+        let (latest, _) = self.latest_stable_fill_build(software, project, &versions)?;
         Ok(versions_not_newer_than(versions, &latest))
     }
 
     fn purpur_published_versions(&self) -> Result<Vec<String>, String> {
         let project =
             self.fetch_json("https://api.purpurmc.org/v2/purpur", &["api.purpurmc.org"])?;
-        let mut versions = string_version_list(project.get("versions"), true);
-        versions.reverse();
-        Ok(bounded_version_list(versions))
+        purpur_versions(&project)
     }
 
     fn leaves_published_versions(&self) -> Result<Vec<String>, String> {
@@ -6100,9 +6031,7 @@ impl NativeManager {
 
     fn leaves_installable_versions(&self) -> Result<Vec<String>, String> {
         let versions = self.leaves_published_versions()?;
-        let Ok((latest, _)) = self.latest_leaves_release(&versions) else {
-            return Ok(versions);
-        };
+        let (latest, _) = self.latest_leaves_release(&versions)?;
         Ok(versions_not_newer_than(versions, &latest))
     }
 
@@ -6720,8 +6649,6 @@ impl NativeManager {
             "HOME=/data".to_owned(),
             "--publish".to_owned(),
             game_tcp,
-            "--publish".to_owned(),
-            rcon,
             "--stop-timeout".to_owned(),
             if manifest.is_calcite() { "60" } else { "45" }.to_owned(),
             "--log-opt".to_owned(),
@@ -6731,6 +6658,9 @@ impl NativeManager {
             "--label".to_owned(),
             custom_flags_label(&manifest.custom_jvm_flags),
         ];
+        if manifest.uses_minecraft_rcon() {
+            args.extend(["--publish".to_owned(), rcon]);
+        }
         if manifest.is_calcite() {
             // Calcite uses vanilla server.properties, including UDP Query and loopback RCON.
             args.extend([
@@ -8447,7 +8377,7 @@ fn minecraft_rcon_targets(
     manifests
         .iter()
         .filter(|manifest| {
-            manifest.is_minecraft()
+            manifest.uses_minecraft_rcon()
                 && manifest.rcon_port != 0
                 && !manifest.rcon_password.is_empty()
                 && states
@@ -9619,93 +9549,8 @@ fn resolve_requested_version(requested: &str, versions: &[String]) -> Result<Str
     ))
 }
 
-fn minecraft_at_least(version: &str, minor: u32) -> bool {
-    matches!(numeric_version_parts(version).as_slice(), [1, found, ..] if *found >= minor)
-}
-
 fn compare_minecraft_versions(left: &str, right: &str) -> std::cmp::Ordering {
     numeric_version_parts(left).cmp(&numeric_version_parts(right))
-}
-
-fn forge_promo_versions(value: &Value) -> Vec<String> {
-    let mut versions = value
-        .get("promos")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|promos| promos.keys())
-        .filter_map(|key| {
-            key.strip_suffix("-latest")
-                .or_else(|| key.strip_suffix("-recommended"))
-        })
-        .filter(|version| validate_version(version).is_ok())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    versions.sort_by(|left, right| compare_minecraft_versions(right, left));
-    versions.dedup();
-    versions
-}
-
-fn forge_promo_build(value: &Value, minecraft: &str) -> Result<String, String> {
-    let promos = value
-        .get("promos")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "Forge did not report installer promotions".to_owned())?;
-    let recommended = format!("{minecraft}-recommended");
-    let latest = format!("{minecraft}-latest");
-    promos
-        .get(&recommended)
-        .or_else(|| promos.get(&latest))
-        .and_then(Value::as_str)
-        .filter(|build| validate_version(build).is_ok())
-        .map(str::to_owned)
-        .ok_or_else(|| format!("Forge has no installer promotion for Minecraft {minecraft}"))
-}
-
-fn neoforge_game_versions(value: &Value) -> Vec<String> {
-    let mut versions = value
-        .get("versions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(neoforge_loader_to_game)
-        .collect::<Vec<_>>();
-    versions.sort_by(|left, right| compare_minecraft_versions(right, left));
-    versions.dedup();
-    versions
-}
-
-fn neoforge_loader_to_game(loader: &str) -> Option<String> {
-    let parts = numeric_version_parts(loader);
-    match parts.as_slice() {
-        [major, 0, ..] => Some(format!("1.{major}")),
-        [major, minor, ..] => Some(format!("1.{major}.{minor}")),
-        _ => None,
-    }
-}
-
-fn neoforge_loader_for_game(value: &Value, game: &str) -> Result<String, String> {
-    let prefix = game
-        .strip_prefix("1.")
-        .map(|rest| {
-            if rest.contains('.') {
-                rest.to_owned()
-            } else {
-                format!("{rest}.0")
-            }
-        })
-        .ok_or_else(|| format!("NeoForge does not publish Minecraft {game}"))?;
-    value
-        .get("versions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|loader| loader.starts_with(&format!("{prefix}.")))
-        .max_by_key(|loader| numeric_version_parts(loader))
-        .filter(|loader| validate_version(loader).is_ok())
-        .map(str::to_owned)
-        .ok_or_else(|| format!("NeoForge has no installer for Minecraft {game}"))
 }
 
 fn pufferfish_family(version: &str) -> Result<String, String> {
@@ -9883,6 +9728,19 @@ fn find_named_file(root: &Path, name: &str, depth: u8) -> Option<PathBuf> {
     None
 }
 
+fn purpur_versions(project: &Value) -> Result<Vec<String>, String> {
+    // The versions feed also contains experimental builds newer than current.
+    let current = project.pointer("/metadata/current").and_then(Value::as_str);
+    let mut versions = string_version_list(project.get("versions"), true);
+    versions.reverse();
+    let index = versions
+        .iter()
+        .position(|v| Some(v.as_str()) == current)
+        .ok_or("Purpur did not report a current release")?;
+    versions[..=index].rotate_right(1);
+    Ok(bounded_version_list(versions))
+}
+
 fn stable_fill_build(value: &Value) -> Option<Value> {
     value.as_array().and_then(|builds| {
         builds
@@ -9901,7 +9759,7 @@ fn fill_project_versions(value: &Value) -> Vec<String> {
         .filter_map(Value::as_array)
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|version| validate_version(version).is_ok())
+        .filter(|version| loader_versions::release_version(version))
         .map(str::to_owned)
         .collect::<Vec<_>>();
     versions.sort_by_key(|version| std::cmp::Reverse(numeric_version_parts(version)));
@@ -9989,7 +9847,7 @@ fn minecraft_software_catalog() -> Vec<Value> {
             "ready",
             false,
             "Calcite from calcitemc.com runs Minecraft Java Edition 26.4 in Calx without a JVM.",
-            "New servers only. Helix pins the official Linux x86-64 and ARM64 image for nightly-2026-12-14. The first start downloads game data from Mojang. No Bukkit plugins, Java mods or world conversion.",
+            "New servers only. Helix pins the official Linux x86-64 and ARM64 image for nightly-2026-12-17. The first start downloads game data from Mojang. No Bukkit plugins, Java mods or world conversion.",
         ),
         software_catalog_entry(
             "pumpkin",
@@ -10079,7 +9937,7 @@ fn minecraft_software_catalog() -> Vec<Value> {
             "ready",
             false,
             "The long-running mod-loader ecosystem used by many older and current modpacks.",
-            "Helix installs Minecraft 1.17+ through the official installer and unix_args launch path. Older universal-jar versions stay unsupported.",
+            "Helix prefers recommended builds. Choose an exact version to try a newer Forge build before it is recommended.",
         ),
         software_catalog_entry(
             "quilt",
@@ -10088,7 +9946,7 @@ fn minecraft_software_catalog() -> Vec<Value> {
             "ready",
             false,
             "A Fabric-derived mod-loader ecosystem with its own loader and compatibility rules.",
-            "Helix uses Quilt's official server jar metadata. Fabric mods are not assumed compatible.",
+            "Helix uses Quilt's official server profile and checks the loader libraries. Check mod compatibility separately.",
         ),
         software_catalog_entry(
             "spigot",
@@ -12493,18 +12351,23 @@ mod tests {
         assert!(args.contains(&"0.0.0.0:25566:25566/udp".to_owned()));
         assert!(!args.contains(&"0.0.0.0:25565:25565/udp".to_owned()));
 
+        assert!(!manifest.uses_minecraft_rcon());
+        manifest.artifact_url =
+            "https://github.com/Pumpkin-MC/Pumpkin/releases/download/legacy/pumpkin-X64-Linux-musl"
+                .to_owned();
+        assert!(manifest.uses_minecraft_rcon());
         manifest.software = MinecraftSoftware::Calcite;
         manifest.query_port = 0;
         manifest.java_version = 0;
         manifest.minecraft_version = calcite::VERSION.to_owned();
-        manifest.runtime_image = calcite::IMAGE.to_owned();
+        manifest.runtime_image = calcite::image().to_owned();
         let args = NativeManager::minecraft_container_args(&manifest, path);
         assert!(args.ends_with(&[
             "--env".into(),
             "CALCITE_PROPERTY_AUTO_UPDATE=off".into(),
             "--env".into(),
             "CALCITE_PROPERTY_HOT_RESTART=false".into(),
-            calcite::IMAGE.into()
+            calcite::image().into()
         ]));
         assert!(args.contains(&"4096m".to_owned()));
         assert!(args.contains(&"20000:20000".to_owned()));
@@ -12643,7 +12506,10 @@ mod tests {
             let capabilities = manager.api_capabilities(&id).unwrap();
             assert_eq!(capabilities["files"], true);
             assert_eq!(capabilities["game"], manifest.kind_slug());
-            assert_eq!(capabilities["console_commands"], manifest.is_minecraft());
+            assert_eq!(
+                capabilities["console_commands"],
+                manifest.is_minecraft() && !manifest.is_pumpkin()
+            );
             assert_eq!(
                 capabilities["runtime_changes"],
                 manifest.is_minecraft()
@@ -12991,11 +12857,25 @@ mod tests {
     }
 
     #[test]
+    fn purpur_default_tracks_the_published_current_version() {
+        let list = purpur_versions(
+            &json!({"metadata":{"current":"26.3"},"versions":["1.21.11","26.3","26.4","26.4.1"]}),
+        )
+        .unwrap();
+        assert_eq!(resolve_requested_version("latest", &list).unwrap(), "26.3");
+        assert_eq!(
+            resolve_requested_version("26.4.1", &list).unwrap(),
+            "26.4.1"
+        );
+        assert!(purpur_versions(&json!({"versions":["26.4.1"]})).is_err());
+    }
+
+    #[test]
     fn fill_catalog_orders_versions_and_rejects_beta_as_latest() {
         let project = json!({
             "versions": {
                 "1.21": ["1.21.11", "1.21.8"],
-                "26.2": ["26.2"],
+                "26.2": ["26.2","26.2-rc-2","26.4-snapshot-5"],
                 "26.1": ["26.1.2"]
             }
         });

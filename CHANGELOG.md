@@ -4,6 +4,30 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.18.0 - 2026-12-19
+
+- Repair the HTTPS gateway script mode on extracted releases and cached
+  1.17.0 retries. Preserve incomplete releases and reject unsafe cache paths.
+- Recovery shows Home version history, encrypted import and export, and
+  server backup catalogs. Verify gzip or Zstandard archives without stopping a
+  game. The optional Linux recovery vault adds deduplicated off-drive snapshots,
+  a verified test restore on import and single-file recovery.
+- Refresh Minecraft version selection and loader compatibility. Crash Doctor
+  analyzes logs locally. Try a modpack update or boot a temporary clone in
+  isolation. Browse world data and compare matched benchmark runs.
+- Add host trends, optional drive temperature readings, capacity estimates,
+  local alert rules and recent job details. Home gains note tools, shortcut
+  groups, local service discovery and separate mobile order.
+- Pause and retry ordinary uploads in the signed-in tab. Search notes,
+  shortcuts and server tools from Quick switch.
+- Review login activity, sign out other sessions, check gateway certificate
+  expiry and preview Helix updates. Expiry changes preserve expired sign-ins
+  as revoked.
+
+Keep a verified backup of the dashboard database before upgrading. Home history
+uses schema 12. A downgrade to 1.17.0 requires restoring the earlier database
+with the dashboard stopped. Rolling back the binaries alone will fail.
+
 ## 1.17.0 - 2026-12-18
 
 - The private gateway uses HTTPS on the existing LAN port. Before signing

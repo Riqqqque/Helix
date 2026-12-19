@@ -236,8 +236,16 @@ Helix checks GitHub for a newer release when you open Linux updates, and caches
 the answer for 30 minutes. **Check GitHub** checks again now. Only published
 `vMAJOR.MINOR.PATCH` releases count; drafts and prereleases are ignored.
 
-**Update Helix** asks you to acknowledge that the dashboard will restart and to
-type `UPDATE HELIX`. Then the broker:
+**Update Helix** shows the installed and proposed versions, Compose detection,
+and recovery plan. Review the release notes, wait for Home to sync, save your
+editors and terminal work, and finish any backup, server change or upload.
+An ordinary upload in the same tab blocks confirmation, even while paused.
+Check other tabs and users separately. Keep a verified independent backup.
+The preview does not run the broker's disk, download or snapshot checks.
+
+Confirm that you have saved your work and are ready for the restart. The
+dashboard sends the selected release tag and required confirmation. If the
+release changes, check GitHub again. The broker then takes these steps.
 
 1. Confirms the target is still GitHub's latest release and newer than this
    host.
@@ -264,10 +272,13 @@ type `UPDATE HELIX`. Then the broker:
 The finalizer installs the new binaries, restarts `helix-privd` and any active
 terminal units, recreates the dashboard and gateway, checks that every other
 container on the host is unchanged, and runs `helixctl ready`. If any step
-fails, it puts back the previous binaries and images and records the result in
+fails, it tries to restore the previous binaries and images and records the result in
 `/var/lib/helix/updates/last-result.json`.
 
 Game containers, AMP and Plex keep running. Helix does not reboot the host.
+A completed build means the release is staged. After reconnecting, verify the
+installed version in Host. If Helix cannot confirm the update within 12 minutes,
+check the finalizer and its result before retrying.
 When crossing from HTTP to HTTPS, the old page may lose its connection.
 [Check the certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
 over trusted SSH, open the HTTPS address and sign in again. Update your
@@ -298,8 +309,11 @@ Pass `--version vX.Y.Z` for a specific release. See
 
 ### Rolling back
 
-- **A failed in-app update rolls itself back** to the previous images and
-  binaries. Check `last-result.json` and the finalizer log above.
+- **A failed activation triggers a rollback attempt** for Helix images and
+  binaries. Check `last-result.json` and the finalizer log above. If the
+  finalizer failed to start or recovery also failed, manual repair may be needed.
+  The updater does not automatically restore the database. The dashboard
+  snapshot excludes game worlds.
 - **After a successful update**, there is no rollback button. The dashboard
   refuses a state database with a newer schema than it understands, so
   installing an older release with `--version` works only when the newer

@@ -1,0 +1,112 @@
+.home-note-actions,
+.home-reminders,
+.home-folder-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.home-note-actions {
+  flex: none;
+  padding: 4px 10px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.home-note-actions button {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 12px;
+  min-height: 28px;
+}
+.home-note-actions small,
+.home-note-reminder small,
+.home-note-markdown small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+.home-note-reminder {
+  display: grid;
+  gap: 6px;
+  padding: 8px 12px;
+}
+.home-note-reminder input,
+.home-folder-filter select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+.home-note-markdown {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.home-note-markdown > div:empty { height: 1em; }
+.home-note-markdown .home-note-heading {
+  display: block;
+  font-size: 1.2em;
+  margin-block: 0.35em;
+}
+.home-note-markdown label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-block: 4px;
+}
+.home-note-markdown input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.home-note-markdown input:checked + span {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.home-note-markdown code {
+  background: var(--surface-strong);
+  padding: 1px 3px;
+  border-radius: 4px;
+}
+.home-folder-filter,
+.home-reminders {
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.home-reminders strong {
+  color: var(--accent);
+}
+.home-reminders button {
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 100%;
+}
+.home-listener {
+  width: 8px;
+  height: 8px;
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.home-mobile-order {
+  list-style: none;
+  padding: 0;
+}
+.home-mobile-order li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  padding-block: 5px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}

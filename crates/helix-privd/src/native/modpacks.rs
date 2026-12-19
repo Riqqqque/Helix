@@ -24,6 +24,8 @@ use std::{
 use uuid::Uuid;
 use zip::{CompressionMethod, ZipArchive};
 
+mod preview;
+
 const MODRINTH_API_HOST: &str = "api.modrinth.com";
 const MODRINTH_CDN_HOST: &str = "cdn.modrinth.com";
 const MAX_SEARCH_QUERY_BYTES: usize = 120;

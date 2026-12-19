@@ -54,6 +54,9 @@ pub enum BrokerRequest {
         request: ServerFileRequest,
     },
     HostInventory {},
+    DriveInventory {
+        temperatures: bool,
+    },
     NetworkInventory {},
     GlobeSnapshot {},
     GamePortPolicy {
@@ -302,6 +305,10 @@ pub enum BrokerRequest {
         instance_id: String,
         backup_id: String,
     },
+    VerifyBackup {
+        instance_id: String,
+        backup_id: String,
+    },
     TrashBackup {
         instance_id: String,
         backup_id: String,
@@ -410,6 +417,17 @@ pub enum BrokerRequest {
     ChangeNativeRuntime {
         instance_id: String,
         spec: NativeRuntimeChangeSpec,
+    },
+    /// Run an offline, disposable copy of an existing Java install.
+    CloneServerTrial {
+        instance_id: String,
+        include_world: bool,
+    },
+    /// Trial a specific update in a disposable world. Never activate its files.
+    PreviewModpackUpdate {
+        instance_id: String,
+        installed_version_id: String,
+        version_id: String,
     },
     /// Read-only: what copying `parts` from this server onto `target_id` would do.
     ServerTransferPreflight {
@@ -2005,6 +2023,7 @@ pub enum MinecraftSoftware {
     Folia,
     Leaves,
     Fabric,
+    #[serde(alias = "neoforge")]
     NeoForge,
     Forge,
     Quilt,

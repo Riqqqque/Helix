@@ -58,6 +58,13 @@ jobs:
         if: matrix.toolchain == 'stable'
         run: python3 -m unittest discover -s examples/integrations -p 'test_*.py' -v
 
+      - name: Rehearse private vault recovery
+        if: matrix.toolchain == 'stable'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends restic zstd
+          python3 -m unittest discover -s scripts -p test_recovery_vault.py -v
+
       - name: Test Valheim mod transactions
         if: matrix.toolchain == 'stable'
         run: python3 -m unittest discover -s crates/helix-privd/valheim -p 'test_*.py' -v

@@ -372,9 +372,9 @@ impl NativeManager {
         Ok(review)
     }
 
-    fn check_import_target(&self, m: &InstanceManifest) -> Result<(), String> {
+    pub(super) fn check_import_target(&self, m: &InstanceManifest) -> Result<(), String> {
         if self.runtime_running_checked(m)? {
-            return Err("Stop this server before importing. No files were changed.".into());
+            return Err("Stop this server before proceeding. No files were changed.".into());
         }
         match fs::symlink_metadata(self.pending_path(&m.id)?) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -385,7 +385,7 @@ impl NativeManager {
             {
                 Ok(())
             }
-            _ => Err("Deploy or discard pending file changes before importing.".into()),
+            _ => Err("Deploy or discard pending file changes first.".into()),
         }
     }
 

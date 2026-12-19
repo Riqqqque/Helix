@@ -81,6 +81,17 @@ Restarting the broker does not stop game containers.
 
 Buttons for items outside a managed root are disabled.
 
+### Uploading while you browse
+
+Start one batch of regular files in a writable folder. Keep the signed-in tab open. You can move between dashboard pages and servers while the upload continues to the original folder. Helix checks the file names and sizes before starting, then sends one file at a time. The transfer bar shows confirmed bytes and how many files have finished saving.
+
+- **Pause** waits for the current chunk. **Resume** continues in the same tab. A pause expires after eight minutes, before the host's idle limit.
+- After a connection problem, Helix automatically retries the same chunk twice. The host can confirm the previous write again without appending duplicate bytes. After that, resume manually when the connection is back.
+- **Cancel** stops the rest of the batch. Completed files stay saved. If the final save response is lost, check the destination before trying again. Helix will not repeat that save automatically.
+- Signing out, switching accounts, closing or reloading the tab ends the transfer. Select the remaining files again. The browser does not persist the transfer queue or credentials for resume.
+
+Smart Import and custom server JARs keep their own review and upload screens. These background controls apply to ordinary file uploads only.
+
 ### Editing safely
 
 - Binary files such as videos never open in the editor. The type column

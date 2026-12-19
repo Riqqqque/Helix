@@ -481,6 +481,9 @@ code {
 .switch-results a:is(:hover, :focus-visible) {
   background: var(--surface-hover);
 }
+.switch-results details { padding: 10px; overflow-wrap: anywhere; }
+.switch-results summary { cursor: pointer; }
+.switch-results details p { white-space: pre-wrap; color: var(--muted); }
 .switch-results svg {
   color: var(--accent);
   flex-shrink: 0;
@@ -3738,6 +3741,7 @@ textarea:focus {
 }
 .modpack-update-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
 }

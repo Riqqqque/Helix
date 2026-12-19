@@ -1,0 +1,13 @@
+.activity { display: grid; gap: 16px; align-content: start; }
+.activity > section { border-radius: 14px; padding: 18px; background: var(--surface); border: 1px solid var(--line); font-size: 13px; min-width: 0; }
+.activity section header, .activity form { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.activity h2 { font-size: 16px; margin: 0; }
+.activity article { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.activity header > :first-child { margin-right: auto; }
+.activity p, .activity small { color: var(--muted); line-height: 1.5; }
+.activity .activity-error { color: var(--danger); }
+.activity form { align-items: end; }
+.activity label { display: grid; gap: 7px; min-width: 0; }
+.activity select, .activity input { min-height: 36px; min-width: 0; max-width: 100%; border-radius: 8px; border: 1px solid var(--line); padding: 6px; background: var(--surface); color: var(--text); }
+.activity input { width: 90px; }
+.notifications-menu > a { display: inline-block; padding: 6px 0; font-size: 13px; color: var(--accent); }

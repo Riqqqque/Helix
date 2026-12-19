@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Helix server integration API",
-    "version": "1.17.0",
+    "version": "1.18.0",
     "description": "Private-LAN server management API. Session cookie AND CSRF proof are required together; mutations and file commands require exact Origin. Account capabilities are not per-server credentials. All server routes are listed; broker response objects are not yet all fully typed. Consult per-server capabilities before acting. Do not automatically replay mutations or treat a job ID as completion."
   },
   "servers": [
@@ -577,6 +577,7 @@
                       "change_native_runtime",
                       "list_backups",
                       "server_backup_download",
+                      "verify_backup",
                       "restore_backup",
                       "trash_backup",
                       "restore_trashed_backup",
@@ -3444,6 +3445,47 @@
         ]
       }
     },
+    "/servers/{instance_id}/backups/{backup_id}/verify": {
+      "parameters": [
+        {
+          "name": "instance_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "backup_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "verifyServerBackup",
+        "tags": [
+          "Servers"
+        ],
+        "summary": "Read the archive through the restore decoder and check its definition without writing game files. Returns a background job",
+        "x-helix-capability": "games.backups.manage",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ]
+      }
+    },
     "/servers/{instance_id}/backups/{backup_id}/restore": {
       "parameters": [
         {
@@ -3899,6 +3941,118 @@
         }
       }
     },
+    "/servers/{instance_id}/clone-trial": {
+      "parameters": [
+        {
+          "name": "instance_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "postServersInstanceIdCloneTrial",
+        "tags": [
+          "Servers"
+        ],
+        "summary": "Run isolated startup checks on a disposable clone of a stopped Java server",
+        "x-helix-capability": "games.manage",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "include_world"
+                ],
+                "properties": {
+                  "include_world": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Dashboard only. Requires games.manage and games.backups.manage, an existing accepted EULA and no pending edits. Include the default world only on supported single-world layouts. The job removes its offline clone after both checks."
+      }
+    },
+    "/servers/{instance_id}/modpack-preview": {
+      "parameters": [
+        {
+          "name": "instance_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "postServersInstanceIdModpackPreview",
+        "tags": [
+          "Servers"
+        ],
+        "summary": "Test the specified tracked release in a fresh isolated world without installing it",
+        "x-helix-capability": "games.manage",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BrokerObject"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "installed_version_id",
+                  "version_id"
+                ],
+                "properties": {
+                  "installed_version_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9]{1,64}$"
+                  },
+                  "version_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9]{1,64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Dashboard only. Requires a stopped server, an existing accepted EULA and no pending edits. The returned job ID tracks the trial. The world, settings and existing server files stay in place."
+      }
+    },
     "/servers/{instance_id}/transfer": {
       "parameters": [
         {
@@ -4038,6 +4192,110 @@
             "$ref": "#/components/parameters/Origin"
           }
         ]
+      }
+    },
+    "/auth/sessions": {
+      "get": {
+        "operationId": "getAuthSessions",
+        "tags": [
+          "Health, setup and session"
+        ],
+        "summary": "List the caller's current and other active sessions, plus up to 30 recent security events",
+        "description": "Requires both session proofs. The first row is this login. The expiry reflects the idle deadline if activity stops now. All timestamps use Unix milliseconds.",
+        "responses": {
+          "200": {
+            "description": "Private account activity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["sessions", "events"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "sessions": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object",
+                        "required": ["current", "createdAtUnixMs", "lastSeenAtUnixMs", "expiresAtUnixMs"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "current": { "type": "boolean" },
+                          "createdAtUnixMs": { "type": "integer", "format": "int64" },
+                          "lastSeenAtUnixMs": { "type": "integer", "format": "int64" },
+                          "expiresAtUnixMs": { "type": "integer", "format": "int64" }
+                        }
+                      }
+                    },
+                    "events": {
+                      "type": "array",
+                      "maxItems": 30,
+                      "items": {
+                        "type": "object",
+                        "required": ["occurredAtUnixMs", "action", "outcome"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "occurredAtUnixMs": { "type": "integer", "format": "int64" },
+                          "action": { "type": "string" },
+                          "outcome": { "enum": ["success", "denied", "error"] }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/auth/sessions/revoke": {
+      "post": {
+        "operationId": "postAuthSessionsRevoke",
+        "tags": [
+          "Health, setup and session"
+        ],
+        "summary": "Sign out all other active dashboard sessions for this account",
+        "description": "Requires both session proofs. Preserves the current login and API tokens.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["confirm"],
+                "additionalProperties": false,
+                "properties": { "confirm": { "const": true } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Number of sessions revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["revoked"],
+                  "additionalProperties": false,
+                  "properties": { "revoked": { "type": "integer", "minimum": 0 } }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
       }
     },
     "/auth/session-expiry": {
@@ -4263,6 +4521,53 @@
         "responses": {
           "200": {
             "description": "JSON result"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "x-helix-capability": "dashboard.customize"
+      }
+    },
+    "/settings/preferences/history": {
+      "get": {
+        "operationId": "listHomeVersions",
+        "tags": [
+          "Preferences and weather"
+        ],
+        "summary": "List up to 64 previous Home revisions with save times, newest first",
+        "responses": {
+          "200": {
+            "description": "Account-scoped JSON, never cached"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "x-helix-capability": "dashboard.customize"
+      }
+    },
+    "/settings/preferences/history/{revision}": {
+      "parameters": [
+        {
+          "name": "revision",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getHomeVersion",
+        "tags": [
+          "Preferences and weather"
+        ],
+        "summary": "Read a saved version of your Home layouts, notes and shortcuts",
+        "responses": {
+          "200": {
+            "description": "Account-scoped JSON, never cached"
           },
           "default": {
             "$ref": "#/components/responses/Problem"
@@ -5569,9 +5874,18 @@
           "Overview, host and power"
         ],
         "summary": "Disks, mounts, interfaces, routes, services, processes, thread count, CPU model, listeners",
+        "parameters": [
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "description": "Omit for normal inventory. drives returns a passive block snapshot. drive_temperatures also reads Linux hardware sensors on explicit request, which may wake sleeping drives. Never poll temperatures.",
+            "schema": { "type": "string", "enum": ["drives", "drive_temperatures"] }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "JSON result"
+            "description": "Standard inventory when section is absent. Drive sections return collected_at_unix_ms, limited, temperatures_requested and up to 16 drives with name, state, read_only, reads_in_flight, writes_in_flight and temperature_millicelsius. Missing readings are null."
           },
           "default": {
             "$ref": "#/components/responses/Problem"
@@ -7052,6 +7366,7 @@
           "leaves",
           "fabric",
           "neo_forge",
+          "neoforge",
           "forge",
           "quilt",
           "pufferfish"

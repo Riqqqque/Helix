@@ -79,6 +79,7 @@ server {
     location = /gateway-healthz {
         access_log off;
         add_header Cache-Control "no-store" always;
+        add_header X-Helix-TLS-Expires "${HELIX_TLS_EXPIRES}" always;
         return 204;
     }
 

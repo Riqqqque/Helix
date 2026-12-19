@@ -495,6 +495,10 @@ pub fn router(state: ApiState, web_root: PathBuf) -> Result<Router, StaticRootEr
             put(set_server_backup_policy).post(prune_server_backups),
         )
         .route(
+            "/servers/{instance_id}/backups/{backup_id}/verify",
+            post(verify_server_backup),
+        )
+        .route(
             "/servers/{instance_id}/backups/{backup_id}/restore",
             post(restore_server_backup),
         )
@@ -530,6 +534,14 @@ pub fn router(state: ApiState, web_root: PathBuf) -> Result<Router, StaticRootEr
             post(change_native_runtime),
         )
         .route(
+            "/servers/{instance_id}/clone-trial",
+            post(clone_server_trial),
+        )
+        .route(
+            "/servers/{instance_id}/modpack-preview",
+            post(preview_modpack_update),
+        )
+        .route(
             "/servers/{instance_id}/transfer/preflight",
             post(server_transfer_preflight),
         )
@@ -551,6 +563,11 @@ pub fn router(state: ApiState, web_root: PathBuf) -> Result<Router, StaticRootEr
         .route(
             "/settings/preferences",
             get(user_preferences).put(update_user_preferences),
+        )
+        .route("/settings/preferences/history", get(home_history))
+        .route(
+            "/settings/preferences/history/{revision}",
+            get(home_version),
         )
         .layer(DefaultBodyLimit::max(80 * 1024));
     let strand_api = strands::routes();
@@ -1020,6 +1037,10 @@ struct HomeWidgetPreference {
     /// Grid position; older dashboards omit it and the browser places the widget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layout: Option<HomeWidgetLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mobile_order: Option<u8>,
 }
 
 /// A widget's cell rectangle on the 12-column Home grid.
@@ -1167,6 +1188,8 @@ fn home_widget(
         color: String::new(),
         icon: String::new(),
         layout: None,
+        folder: None,
+        mobile_order: None,
     }
 }
 
@@ -1205,6 +1228,58 @@ async fn user_preferences(
     })
     .await?;
     let response = preferences_response(record)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)).into_response())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeVersion {
+    revision: i64,
+    updated_at_unix_ms: i64,
+}
+
+#[derive(Serialize)]
+struct HomeHistory {
+    versions: Vec<HomeVersion>,
+}
+
+async fn home_history(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let user = auth::require_capability(&state, &headers, "dashboard.customize").await?;
+    let databases = Arc::clone(&state.databases);
+    let versions = auth::run_blocking_state(&state.blocking_tasks, move || {
+        databases.state().home_history(&user.user_id)
+    })
+    .await?
+    .into_iter()
+    .map(|(revision, updated_at_unix_ms)| HomeVersion {
+        revision,
+        updated_at_unix_ms,
+    })
+    .collect();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(HomeHistory { versions }),
+    )
+        .into_response())
+}
+
+async fn home_version(
+    State(state): State<ApiState>,
+    RoutePath(revision): RoutePath<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let user = auth::require_capability(&state, &headers, "dashboard.customize").await?;
+    let revision = revision.parse::<i64>().map_err(|_| ApiError::NotFound)?;
+    let databases = Arc::clone(&state.databases);
+    let record = auth::run_blocking_state(&state.blocking_tasks, move || {
+        databases.state().home_version(&user.user_id, revision)
+    })
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let response = preferences_response(Some(record))?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)).into_response())
 }
 
@@ -1505,6 +1580,15 @@ fn validate_home_widgets(widgets: &[HomeWidgetPreference]) -> Result<(), ()> {
             || widget.title.is_empty()
             || widget.title.chars().count() > 80
             || widget.content.chars().count() > 8_000
+            || widget.mobile_order.is_some_and(|order| order >= 32)
+            || widget.folder.as_deref().is_some_and(|folder| {
+                widget.kind != HomeWidgetKind::Shortcut
+                    || folder.chars().count() > 96
+                    || folder.split('/').count() > 4
+                    || folder.split('/').any(|part| {
+                        part.is_empty() || part.trim() != part || part.chars().any(char::is_control)
+                    })
+            })
             || widget.url.chars().count() > 2_048
             || (!widget.color.is_empty() && !valid_hex_color(&widget.color))
             // Overlaps are not rejected: the browser resolves them, and refusing a save
@@ -1858,12 +1942,33 @@ struct ServerConsoleBody {
     command: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostInventoryQuery {
+    section: Option<InventorySection>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InventorySection {
+    Drives,
+    DriveTemperatures,
+}
+
 async fn host_inventory(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    query: Result<Query<HostInventoryQuery>, QueryRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth::require_capability(&state, &headers, "system.view").await?;
-    broker_json(&state, BrokerRequest::HostInventory {}).await
+    let Query(query) = query.map_err(|_| ApiError::InvalidJson)?;
+    let request = match query.section {
+        None => BrokerRequest::HostInventory {},
+        Some(section) => BrokerRequest::DriveInventory {
+            temperatures: matches!(section, InventorySection::DriveTemperatures),
+        },
+    };
+    broker_json(&state, request).await
 }
 
 async fn host_integration_status(
@@ -3199,6 +3304,23 @@ async fn list_server_backups(
     broker_json(&state, BrokerRequest::ListBackups { instance_id }).await
 }
 
+async fn verify_server_backup(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    RoutePath((instance_id, backup_id)): RoutePath<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::validate_post_headers(&headers)?;
+    auth::require_capability(&state, &headers, "games.backups.manage").await?;
+    broker_json(
+        &state,
+        BrokerRequest::VerifyBackup {
+            instance_id,
+            backup_id,
+        },
+    )
+    .await
+}
+
 async fn restore_server_backup(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -3759,6 +3881,59 @@ async fn change_native_runtime(
 struct TransferPreflightBody {
     target_id: String,
     parts: Vec<helix_privd::TransferPart>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloneTrialBody {
+    include_world: bool,
+}
+
+async fn clone_server_trial(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    RoutePath(instance_id): RoutePath<String>,
+    body: Result<Json<CloneTrialBody>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::validate_post_headers(&headers)?;
+    auth::require_capability(&state, &headers, "games.manage").await?;
+    auth::require_capability(&state, &headers, "games.backups.manage").await?;
+    let Json(body) = body.map_err(auth::map_json_rejection)?;
+    broker_json(
+        &state,
+        BrokerRequest::CloneServerTrial {
+            instance_id,
+            include_world: body.include_world,
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModpackPreviewBody {
+    installed_version_id: String,
+    version_id: String,
+}
+
+async fn preview_modpack_update(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    RoutePath(instance_id): RoutePath<String>,
+    body: Result<Json<ModpackPreviewBody>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::validate_post_headers(&headers)?;
+    auth::require_capability(&state, &headers, "games.manage").await?;
+    let Json(body) = body.map_err(auth::map_json_rejection)?;
+    broker_json(
+        &state,
+        BrokerRequest::PreviewModpackUpdate {
+            instance_id,
+            installed_version_id: body.installed_version_id,
+            version_id: body.version_id,
+        },
+    )
+    .await
 }
 
 async fn server_transfer_preflight(
@@ -5466,6 +5641,8 @@ mod tests {
                 color: String::new(),
                 icon: String::new(),
                 layout: None,
+                folder: None,
+                mobile_order: None,
             })
             .collect();
         let mut preferences = DashboardPreferences {
@@ -6018,6 +6195,124 @@ mod tests {
         );
         assert!(login["csrfToken"].as_str().is_some());
         assert_eq!(login["sessionExpires"], true);
+    }
+
+    #[tokio::test]
+    async fn drive_inventory_requires_both_proofs_and_an_explicit_known_section() {
+        let context = test_app_with_state(DatabaseStatus::Ok, |mut state| {
+            state.broker = None;
+            state
+        })
+        .await;
+        let client = claim_owner(&context, &install_bootstrap(&context)).await;
+        for query in ["", "?section=drives", "?section=drive_temperatures"] {
+            let route = format!("/api/v1/host/inventory{query}");
+            let request = || with_cookie(get(&route), &client.cookie);
+            let cookie_only = context.app.clone().oneshot(request()).await.unwrap();
+            assert_eq!(cookie_only.status(), StatusCode::FORBIDDEN);
+            let authenticated = context
+                .app
+                .clone()
+                .oneshot(with_csrf(request(), &client.csrf))
+                .await
+                .unwrap();
+            assert_eq!(authenticated.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                response_json(authenticated).await["code"],
+                "host_broker_unavailable"
+            );
+        }
+        for query in ["section=unknown", "section=drive_temperatures&path=/other"] {
+            let route = format!("/api/v1/host/inventory?{query}");
+            let response = context
+                .app
+                .clone()
+                .oneshot(with_csrf(
+                    with_cookie(get(&route), &client.cookie),
+                    &client.csrf,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn account_session_management_requires_both_proofs_and_preserves_this_login() {
+        const LIST: &str = "/api/v1/auth/sessions";
+        const REVOKE: &str = "/api/v1/auth/sessions/revoke";
+        let context = test_app(DatabaseStatus::Ok).await;
+        let client = claim_owner(&context, &install_bootstrap(&context)).await;
+        let signed = |request| with_csrf(with_cookie(request, &client.cookie), &client.csrf);
+        let send = |request| context.app.clone().oneshot(request);
+        let revoke = || post_json(REVOKE, &json!({"confirm": true}), 1);
+        for request in [get(LIST), revoke()] {
+            let response = send(with_cookie(request, &client.cookie)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        let mut foreign = revoke();
+        foreign.headers_mut().remove(header::ORIGIN);
+        assert_eq!(
+            send(signed(foreign)).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let login = send(post_json(
+            "/api/v1/auth/login",
+            &json!({"loginName": "owner", "password": PASSWORD}),
+            3,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+        let other_cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let other = response_json(login).await;
+        for value in [json!({"confirm":false}), json!({"confirm":true,"id":"x"})] {
+            let response = send(signed(post_json(REVOKE, &value, 1))).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let response = send(signed(get(LIST))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let list = response_json(response).await;
+        let sessions = list["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0]["current"], true);
+        assert_eq!(sessions[1]["current"], false);
+        for session in sessions {
+            assert_eq!(session.as_object().unwrap().len(), 4);
+            assert!(session["createdAtUnixMs"].is_i64());
+            assert!(session["lastSeenAtUnixMs"].is_i64());
+            assert!(session["expiresAtUnixMs"].is_i64());
+        }
+        for event in list["events"].as_array().unwrap() {
+            assert_eq!(event.as_object().unwrap().len(), 3);
+            assert!(event["occurredAtUnixMs"].is_i64());
+            assert!(event["action"].is_string());
+            assert_eq!(event["outcome"], "success");
+        }
+        for count in [1, 0] {
+            let response = send(signed(revoke())).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
+            assert_eq!(response_json(response).await, json!({"revoked":count}));
+        }
+        let stale = with_csrf(
+            with_cookie(get(LIST), &other_cookie),
+            other["csrfToken"].as_str().unwrap(),
+        );
+        assert_eq!(
+            send(stale).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let current = response_json(send(signed(get(LIST))).await.unwrap()).await;
+        assert_eq!(current["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(current["sessions"][0]["current"], true);
     }
 
     #[tokio::test]
@@ -6586,6 +6881,93 @@ mod tests {
             response_json(response).await["code"],
             "weather_capacity_exhausted"
         );
+    }
+
+    #[test]
+    fn only_shortcuts_accept_bounded_folder_paths_and_mobile_order_is_bounded() {
+        let mut item = DashboardPreferences::default().home_widgets.remove(0);
+        item.folder = Some("Media/Library".to_owned());
+        item.mobile_order = Some(31);
+        item.kind = HomeWidgetKind::Note;
+        assert!(validate_home_widgets(std::slice::from_ref(&item)).is_err());
+        item.kind = HomeWidgetKind::Shortcut;
+        assert!(validate_home_widgets(std::slice::from_ref(&item)).is_ok());
+        item.mobile_order = Some(32);
+        assert!(validate_home_widgets(std::slice::from_ref(&item)).is_err());
+        item.mobile_order = None;
+        for folder in ["", "Movies//TV", "A/B/C/D/E", " A", "A/\nB"] {
+            item.folder = Some(folder.to_owned());
+            assert!(validate_home_widgets(std::slice::from_ref(&item)).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn home_history_is_private_bounded_and_separate_from_active_preferences() {
+        let context = test_app(DatabaseStatus::Ok).await;
+        let bootstrap = install_bootstrap(&context);
+        let client = claim_owner(&context, &bootstrap).await;
+        let mut preferences = DashboardPreferences::default();
+        for revision in 0..2 {
+            preferences.home_templates[0].name = format!("Layout {revision}");
+            let response = context
+                .app
+                .clone()
+                .oneshot(with_csrf(
+                    with_cookie(
+                        put_json(
+                            "/api/v1/settings/preferences",
+                            &json!({"expectedRevision":revision, "preferences":preferences}),
+                            53,
+                        ),
+                        &client.cookie,
+                    ),
+                    &client.csrf,
+                ))
+                .await
+                .expect("save preferences");
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let timeline = "/api/v1/settings/preferences/history";
+        let version = "/api/v1/settings/preferences/history/1";
+        for path in [timeline, version] {
+            let anonymous = context
+                .app
+                .clone()
+                .oneshot(get(path))
+                .await
+                .expect("anonymous");
+            assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+            let without_csrf = context
+                .app
+                .clone()
+                .oneshot(with_cookie(get(path), &client.cookie))
+                .await
+                .expect("missing CSRF");
+            assert_eq!(without_csrf.status(), StatusCode::FORBIDDEN);
+        }
+        let read = |path: &str| {
+            context.app.clone().oneshot(with_csrf(
+                with_cookie(get(path), &client.cookie),
+                &client.csrf,
+            ))
+        };
+        let response = read(timeline).await.expect("history");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = response_json(response).await;
+        let versions = body["versions"].as_array().expect("versions");
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0]["revision"], 1);
+        assert_eq!(versions[0].as_object().expect("metadata").len(), 2);
+        let response = read(version).await.expect("version");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response_json(response).await["preferences"]["homeTemplates"][0]["name"],
+            "Layout 0"
+        );
+        let missing = read("/api/v1/settings/preferences/history/2")
+            .await
+            .expect("current");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

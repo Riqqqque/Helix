@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - scripts/install.sh
+      - scripts/test-installer-archive.sh
       - deploy/**
       - compose.yaml
       - Dockerfile
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - scripts/install.sh
+      - scripts/test-installer-archive.sh
       - deploy/**
       - compose.yaml
       - Dockerfile
@@ -46,9 +48,20 @@ jobs:
         run: |
           bash -n scripts/install.sh
           shellcheck -s bash scripts/install.sh
+          bash scripts/test-installer-archive.sh
 
       - name: Install Helix
-        run: sudo bash scripts/install.sh --yes --source "$GITHUB_WORKSPACE" --token-file /tmp/helix-token
+        run: |
+          source_dir="$GITHUB_WORKSPACE"
+          if [ "$INSTALL_OS" = ubuntu-24.04 ]; then
+            # Exercise archive permissions inherited from the real install path.
+            source_dir=/opt/helix/releases/test
+            sudo install -d -m 0755 "$source_dir"
+            git archive --prefix=helix/ HEAD | sudo tar -xf - -C "$source_dir" --strip-components=1 --no-same-owner
+          fi
+          sudo bash scripts/install.sh --yes --source "$source_dir" --token-file /tmp/helix-token
+        env:
+          INSTALL_OS: ${{ matrix.os }}
 
       - name: Broker and containers are up
         run: |
@@ -142,3 +155,7 @@ jobs:
           sudo bash -c 'test "$(wc -c < /tmp/helix-token)" -gt 20'
           ls /opt/helix/releases
           sudo bash /opt/helix/releases/*/scripts/install.sh --check
+
+      - name: Show gateway startup errors
+        if: failure()
+        run: docker logs --tail 40 server-dashboard-gateway 2>&1 || true

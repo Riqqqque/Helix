@@ -9,6 +9,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tarfile
 import time
 import uuid
 import zipfile
@@ -130,6 +131,23 @@ with open('/probe-api.log','w') as log:
             (root / 'backups' / ids[0].split(':')[1] / '1787799939241.tar.zst').write_bytes(compressed)
             client.download_backup(ids[0], '1787799939241', '/probe-backup.tar.zst')
             assert Path('/probe-backup.tar.zst').read_bytes() == compressed
+        server_uuid = ids[0].split(':')[1]
+        archive = root / 'backups' / server_uuid / '1787799939242.tar.gz'
+        with tarfile.open(archive, 'w:gz') as tar:
+            tar.add(root / 'instances' / server_uuid / 'config.txt', arcname='config.txt')
+        (archive.parent / '1787799939242.json').write_bytes((root / 'state' / (server_uuid+'.json')).read_bytes())
+        backups_url = '/api/v1/servers/' + ids[0] + '/backups'
+        check_url = backups_url + '/1787799939242/verify'
+        dispatched = client.request('POST', check_url, {})
+        checked = client.wait_for_job(dispatched['job_id'],timeout=15,interval=0.1)
+        assert checked['kind'] == 'backup_verify' and checked['status'] == 'complete'
+        def receipt():
+            return next(item for item in client.request('GET', backups_url)['backups']
+                        if item['id']=='1787799939242')['checked_at_unix_ms']
+        assert receipt() > 0
+        archive.write_bytes(archive.read_bytes()[:-1])
+        assert receipt() is None
+        print('PASS: backup check and invalidation after archive damage.')
         local = Path('/probe-source.bin')
         local.write_bytes(bytes(range(256))*5000)  # Multi-chunk transfer, not a tiny single-write shortcut.
         large = gzip.compress(local.read_bytes(), compresslevel=0)
@@ -138,7 +156,8 @@ with open('/probe-api.log','w') as log:
         assert Path('/probe-backup.tar.gz').read_bytes() == large
         for index, server_id in enumerate(ids):
             cap = client.server_capabilities(server_id)
-            assert cap['files'] is True and cap['console_commands'] == (index < 3)
+            # The current Pumpkin build lacks RCON. Paper and the custom Java server have it.
+            assert cap['files'] is True and cap['console_commands'] == (index in (0, 2))
             entries = list(client.iter_server_directory(server_id))
             assert len(entries)==1
             old = client.server_files(server_id,'read',path='config.txt')
@@ -174,6 +193,7 @@ with open('/probe-api.log','w') as log:
         issued=client.request('POST','/api/v1/auth/server-tokens',{'name':'smoke','servers':[ids[0]],'permissions':['view','files.read','files.write','backups.read'],'expires_in_days':1})
         scoped=HelixTokenClient('http://127.0.0.1:8080',issued['token'])
         assert scoped.server_capabilities(ids[0])['files'] is True
+        expect_failure(lambda:scoped.execute('verify_backup',instance_id=ids[0],backup_id='1787799939242'),403)
         scoped.upload_file(ids[0],local,'scoped.bin')
         scoped.download_file(ids[0],'scoped.bin','/probe-scoped-download')
         assert Path('/probe-scoped-download').read_bytes()==local.read_bytes()

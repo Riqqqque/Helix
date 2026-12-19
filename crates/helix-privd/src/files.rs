@@ -5,6 +5,7 @@ use helix_privd::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::{
     cmp::{Ordering, Reverse},
     collections::{BinaryHeap, HashMap, HashSet},
@@ -13,7 +14,9 @@ use std::{
     io::{self, Read as _, Write as _},
     os::fd::OwnedFd,
     os::unix::ffi::OsStrExt as _,
-    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, chown},
+    os::unix::fs::{
+        FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, chown,
+    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -388,9 +391,14 @@ impl FileManager {
         if expected_size == 0 || expected_size > MAX_STORAGE_UPLOAD_BYTES {
             return Err("uploaded files must be between 1 byte and 256 MiB".to_owned());
         }
-        let (parent, destination) = self.new_target(parent, name)?;
+        let (canonical, destination) = self.new_target(parent, name)?;
+        // The dashboard sends the canonical path from its directory listing.
+        // A redirected path must not silently move a queued file to another root.
+        if canonical != Path::new(parent) {
+            return Err("the selected upload folder changed, open it again".to_owned());
+        }
         let upload = StreamingUpload::start(
-            parent,
+            canonical,
             destination,
             expected_size,
             FileUploadPurpose::Storage,
@@ -589,6 +597,7 @@ pub(crate) struct StreamingUpload {
     parent: PathBuf,
     pub(crate) expected_size: u64,
     written: u64,
+    last_chunk: Option<(u64, [u8; 32])>,
     file: File,
     touched: Instant,
     pub(crate) purpose: FileUploadPurpose,
@@ -615,6 +624,7 @@ impl StreamingUpload {
             parent,
             expected_size,
             written: 0,
+            last_chunk: None,
             file,
             touched: Instant::now(),
             purpose,
@@ -629,6 +639,16 @@ impl StreamingUpload {
     pub(crate) fn write_chunk(&mut self, offset: u64, data: &[u8]) -> Result<u64, String> {
         if data.is_empty() {
             return Err("upload chunks cannot be empty".to_owned());
+        }
+        // An acknowledgement can be lost after the write. Only repeat the exact
+        // last storage acknowledgement. Older or changed bytes never advance it.
+        if let Some((previous, digest)) = self.last_chunk
+            && previous == offset
+            && self.written - previous == data.len() as u64
+            && digest == <[u8; 32]>::from(Sha256::digest(data))
+        {
+            self.touched = Instant::now();
+            return Ok(self.written);
         }
         if offset != self.written {
             return Err("upload chunks must arrive in order".to_owned());
@@ -652,7 +672,11 @@ impl StreamingUpload {
         {
             return Err("the dropped file is not a JAR archive".to_owned());
         }
-        self.file.write_all(data).map_err(file_error)?;
+        // A failed write may have partially advanced the file cursor.
+        self.file.write_all_at(data, offset).map_err(file_error)?;
+        if self.purpose == FileUploadPurpose::Storage {
+            self.last_chunk = Some((offset, Sha256::digest(data).into()));
+        }
         self.written = next;
         self.touched = Instant::now();
         Ok(self.written)
@@ -665,6 +689,13 @@ impl StreamingUpload {
         if self.purpose == FileUploadPurpose::CustomJar && self.written < MIN_CUSTOM_JAR_BYTES {
             return Err("the custom server JAR is smaller than the 16 KiB minimum".to_owned());
         }
+        if self.file.metadata().map_err(file_error)?.len() != self.expected_size
+            || !self.owns_temporary()
+            || (self.purpose == FileUploadPurpose::Storage
+                && fs::canonicalize(&self.parent).map_err(file_error)? != self.parent)
+        {
+            return Err("the staged upload changed before it could be saved".to_owned());
+        }
         self.file.sync_all().map_err(file_error)?;
         fs::hard_link(&self.temporary, &self.destination).map_err(file_error)?;
         self.finished = true;
@@ -672,15 +703,21 @@ impl StreamingUpload {
         Ok(self.destination.clone())
     }
 
-    pub(crate) fn abort(mut self) {
-        self.finished = true;
-        let _ = fs::remove_file(&self.temporary);
+    fn owns_temporary(&self) -> bool {
+        matches!(
+            (self.file.metadata(), fs::symlink_metadata(&self.temporary)),
+            (Ok(open), Ok(staged)) if open.ino() == staged.ino() && open.dev() == staged.dev()
+        )
+    }
+
+    pub(crate) fn abort(self) {
+        drop(self);
     }
 }
 
 impl Drop for StreamingUpload {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.finished && self.owns_temporary() {
             let _ = fs::remove_file(&self.temporary);
         }
     }
@@ -2162,6 +2199,61 @@ mod tests {
         ] {
             assert!(is_blocked(Path::new(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn storage_rejects_a_redirected_folder_before_a_queued_upload() {
+        let temporary = tempfile::tempdir().unwrap();
+        let manager = FileManager::new(vec![temporary.path().to_owned()]).unwrap();
+        let first = temporary.path().join("first");
+        let other = temporary.path().join("second");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &first).unwrap();
+        assert!(
+            manager
+                .begin_upload(first.to_str().unwrap(), "file", 1)
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(other).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn storage_does_not_publish_or_remove_a_replaced_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("report");
+        let mut upload = StreamingUpload::start(
+            root.path().to_owned(),
+            path.clone(),
+            3,
+            FileUploadPurpose::Storage,
+        )
+        .unwrap();
+        upload.write_chunk(0, b"abc").unwrap();
+        let staging = upload.temporary.clone();
+        fs::remove_file(&staging).unwrap();
+        fs::write(&staging, b"xyz").unwrap();
+        assert!(upload.finish().is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&staging).unwrap(), b"xyz");
+    }
+
+    #[test]
+    fn storage_repeats_only_the_last_exact_chunk_acknowledgement() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let path = root.join("example.txt");
+        let mut upload =
+            StreamingUpload::start(root.to_owned(), path.clone(), 6, FileUploadPurpose::Storage)
+                .unwrap();
+        assert_eq!(upload.write_chunk(0, b"abc").unwrap(), 3);
+        assert_eq!(upload.write_chunk(0, b"abc").unwrap(), 3);
+        assert!(upload.write_chunk(0, b"def").is_err());
+        assert!(upload.write_chunk(1, b"bc").is_err());
+        assert_eq!(upload.write_chunk(3, b"def").unwrap(), 6);
+        assert!(upload.write_chunk(0, b"abc").is_err());
+        assert_eq!(upload.write_chunk(3, b"def").unwrap(), 6);
+        upload.finish().unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"abcdef");
     }
 
     #[test]

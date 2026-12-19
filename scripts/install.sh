@@ -180,8 +180,13 @@ bootstrap_release() {
   fi
   case "$tag" in v*) ;; *) tag="v$tag" ;; esac
   version="${tag#v}"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "expected a release version such as v1.17.0"
   info "Release $tag"
   local target="$INSTALL_ROOT/releases/$version"
+  local entry
+  for entry in "$INSTALL_ROOT/releases" "$target" "$target/scripts" "$target/scripts/install.sh" "$target/compose.yaml"; do
+    [ ! -L "$entry" ] || die "unexpected symbolic link in the release cache"
+  done
   if [ ! -f "$target/compose.yaml" ] || [ ! -f "$target/scripts/install.sh" ]; then
     step "Downloading and verifying Helix $version"
     work="$(mktemp -d)"
@@ -190,18 +195,42 @@ bootstrap_release() {
     (cd "$work" && grep " \*\?helix-source-$version.tar.gz\$" SHA256SUMS | sha256sum --check --strict --quiet) \
       || die "the downloaded archive does not match the published SHA-256 checksum"
     info "Checksum verified"
-    if tar -tzf "$work/helix-source-$version.tar.gz" | grep -qvE "^helix-$version/"; then
-      die "the release archive contains unexpected paths"
-    fi
+    tar -tzf "$work/helix-source-$version.tar.gz" > "$work/entries" || die "could not read the archive"
+    awk -v prefix="helix-$version/" 'index($0,prefix)!=1 || /\/\.\.(\/|$)/ {exit 1} END {if (!NR) exit 1}' "$work/entries" \
+      || die "the release archive contains unexpected paths"
     install -d -m 0755 "$INSTALL_ROOT/releases"
-    rm -rf "$target.partial"
-    install -d -m 0755 "$target.partial"
-    tar -xzf "$work/helix-source-$version.tar.gz" -C "$target.partial" --strip-components=1 --no-same-owner
-    rm -rf "$target"
-    mv "$target.partial" "$target"
+    local staging
+    staging="$(mktemp -d "$target.partial.XXXXXXXX")"
+    tar -xzf "$work/helix-source-$version.tar.gz" -C "$staging" --strip-components=1 --no-same-owner
+    if [[ ! -f "$staging/compose.yaml" || -L "$staging/compose.yaml" || -L "$staging/scripts" ||
+          ! -f "$staging/scripts/install.sh" || -L "$staging/scripts/install.sh" ]]; then
+      die "incomplete release archive"
+    fi
+    chmod 0755 "$staging"
+    if [ -e "$target" ]; then
+      local previous
+      previous="$(mktemp -d "$target.incomplete.XXXXXXXX")"
+      mv -T -- "$target" "$previous/release"
+      warn "Preserved the incomplete release at $previous/release"
+    fi
+    mv -T -- "$staging" "$target"
     rm -rf "$work"
   fi
   [ -f "$target/scripts/install.sh" ] || die "Helix $version predates this installer; install $tag or newer with --version, or use the manual guide"
+  # On hosts with default ACLs under /opt, BuildKit may restore the archive
+  # permissions after COPY --chmod. Cover 1.17.0 downloads and cached retries.
+  if [ "$version" = 1.17.0 ]; then
+    local gateway="$target/deploy/nginx"
+    for entry in "$target" "$target/deploy" "$gateway"; do
+      [[ -d "$entry" && ! -L "$entry" ]] || die "invalid cached gateway directory"
+    done
+    for entry in "$gateway/15-helix-tls.envsh" "$gateway/default.conf.template"; do
+      [[ -f "$entry" && ! -L "$entry" && "$(stat -c %h "$entry")" = 1 ]] \
+        || die "invalid cached gateway file"
+    done
+    chmod 0555 "$gateway/15-helix-tls.envsh"
+    chmod 0444 "$gateway/default.conf.template"
+  fi
   local forwarded=() skip=0 arg
   for arg in "${ORIGINAL_ARGS[@]}"; do
     if [ "$skip" -eq 1 ]; then skip=0; continue; fi

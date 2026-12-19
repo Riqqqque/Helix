@@ -1,12 +1,24 @@
 # Helix Progress
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 This is the implementation ledger. [ROADMAP.md](ROADMAP.md) describes intended
 ordering; it is not evidence that a feature works.
 
 Status vocabulary: **NOT STARTED**, **DESIGNING**, **IMPLEMENTING**,
 **IMPLEMENTED — UNVALIDATED**, **TESTED**, **BLOCKED**, **COMPLETE**.
+
+## 1.18.0
+
+- Open Recovery to review Home history, export an encrypted copy or verify a
+  game backup while the server runs.
+- Use Crash Doctor to inspect Minecraft logs locally. Test a modpack update
+  or boot a temporary clone in isolation before changing your server.
+- Review recent sign-ins, host trends and local alerts. Pause an upload and
+  resume it in the same tab.
+
+The installer repairs gateway permissions on extracted releases and cached
+1.17.0 retries. Preserve a pre-upgrade database for rollback from schema 12.
 
 ## 1.17.0
 

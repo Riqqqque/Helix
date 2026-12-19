@@ -61,6 +61,20 @@ every other session and invalidates every server API token.
 cookie is `Secure` at the gateway, `HttpOnly`, host-only and `SameSite=Strict`. By default a session ends
 after 30 minutes idle or 8 hours total. Settings can turn that expiry off, so a
 session lasts until you log out or change your password, capped at 400 days.
+The expiry setting applies to all active dashboard sessions. Changing it
+leaves expired sessions signed out.
+
+**Review sign-ins.** Open **Settings → Sessions and security** to check this
+login and other active sessions. Times are local. The last activity shown is
+the latest recorded request, which may include background refreshes. Tabs can
+share one session. Helix does not fingerprint devices. Select **Refresh** for
+an updated snapshot.
+
+Review up to 30 recent account events, including rejected sign-ins linked to
+your account, terminal access and API token changes. If a login is unfamiliar,
+choose **Sign out other sessions** and confirm. Your current session and
+automation tokens stay active. If someone might have your password, change
+it and replace the tokens used by your integrations.
 
 **CSRF.** Every protected request needs the session cookie and the current
 session-bound `X-Helix-CSRF` proof. The browser keeps only the proof, scoped to

@@ -171,7 +171,7 @@ impl NativeManager {
             updated.build = artifact.build.clone();
             updated.java_version = artifact.java_version;
             updated.runtime_image = if manifest.is_pumpkin() {
-                self.pumpkin_runtime()?
+                self.pumpkin_runtime(&artifact.url)?
             } else {
                 self.resolve_runtime_image(artifact.java_version)?
             };
@@ -265,6 +265,7 @@ mod tests {
             ("1.21.1", "1.21.1"),
             ("1.21.1", "1.21.10"),
             ("1.21", "26.2"),
+            ("26.4", "26.4.1"),
             ("snapshot", "snapshot"),
         ] {
             assert!(validate_version_change(old, new).is_ok());
@@ -274,6 +275,7 @@ mod tests {
     fn downgrades_and_unordered_versions_need_backup_migration() {
         for (old, new) in [
             ("26.2", "1.21.1"),
+            ("26.4.1", "26.4"),
             ("1.21.10", "1.21.1"),
             ("snapshot", "1.21"),
             ("1.21", "latest"),

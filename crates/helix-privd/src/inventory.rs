@@ -1,3 +1,5 @@
+pub mod drives;
+
 use crate::bounded_command::{BoundedCommandOutput, run_bounded_command};
 use serde::Serialize;
 use serde_json::Value;

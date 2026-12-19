@@ -5,6 +5,11 @@
   container: games / inline-size;
 }
 
+.world-browser {
+  min-width: 0;
+  padding: clamp(12px, 3cqi, 20px);
+}
+
 .games-hero {
   display: flex;
   align-items: end;

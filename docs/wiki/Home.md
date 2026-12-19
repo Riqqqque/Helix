@@ -26,20 +26,29 @@
 | Set up shortcuts, notes and widgets | [Customize Home](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#home) · [Recover conflicting edits](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync) |
 | Host a game | [Choose a server](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace) · [Plan memory and CPU](https://github.com/Riqqqque/Helix/wiki/Game-Hosting-and-Capacity) |
 | Bring an existing server into Helix | [Migrate from another manager](https://github.com/Riqqqque/Helix/wiki/Server-Migration) · [Copy between Helix servers](https://github.com/Riqqqque/Helix/wiki/Copying-Between-Servers) |
-| Protect my data | [Back up game worlds](https://github.com/Riqqqque/Helix/wiki/Backups) · [Back up the dashboard](https://github.com/Riqqqque/Helix/wiki/Security-and-Recovery#backing-up-helixs-own-state) |
+| Diagnose a failed Minecraft launch | [Crash Doctor](https://github.com/Riqqqque/Helix/wiki/Crash-Doctor) |
+| Check resource trends and configure alerts | [Health and Activity](https://github.com/Riqqqque/Helix/wiki/Health) |
+| Protect my data | [Recovery](https://github.com/Riqqqque/Helix/wiki/Recovery) · [Back up game worlds](https://github.com/Riqqqque/Helix/wiki/Backups) · [Back up the dashboard](https://github.com/Riqqqque/Helix/wiki/Security-and-Recovery#backing-up-helixs-own-state) |
 | Find what is filling a drive | [Storage and Files](https://github.com/Riqqqque/Helix/wiki/Storage-and-Files) |
 | Manage services and updates | [Network, Host and Updates](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates) · [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Deploy a plugin from a script | [Create a scoped token](https://github.com/Riqqqque/Helix/wiki/Server-API-Tokens) · [Stage and deploy files](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes) |
 
 ## Which version do I have?
 
-This wiki tracks the **1.17.0 source**. The installer normally downloads the
+This wiki tracks the **1.18.0 source**. The installer normally downloads the
 [latest published release](https://github.com/Riqqqque/Helix/releases/latest). A change can appear in the
 source and the wiki before your installation has it. Compare the version on
 your host with [release history](https://github.com/Riqqqque/Helix/wiki/Roadmap-and-Status) before following a
 new procedure.
 
-### In the 1.17.0 source
+### In the 1.18.0 source
+
+- Open Recovery to review Home history, export an encrypted copy or verify a
+  game backup while the server runs.
+- Use Crash Doctor to inspect Minecraft logs locally. Test a modpack update
+  or boot a temporary clone in isolation before changing your server.
+- Review recent sign-ins, host trends and local alerts. Pause an upload and
+  resume it in the same tab.
 
 - The dashboard uses HTTPS on the existing private port.
   [Verify the certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
@@ -83,7 +92,7 @@ new procedure.
 - [Home](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync) can keep a recovered copy
   when two browsers edit the same layout. An export includes notes and links.
 - [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) runs Java Edition 26.4 on
-  the December 14 Calx nightly. Start a fresh world and use Modrinth data
+  the December 17 Calx nightly. Start a fresh world and use Modrinth data
   packs with the default world folder.
 - The server picker uses bundled artwork. See the
   [icon sources and rights holders](https://github.com/Riqqqque/Helix/blob/main/docs/game-icons.md).

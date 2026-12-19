@@ -4,6 +4,7 @@ import { InlineError, PageHead } from './dashboard-ui';
 import { Icon } from './icons';
 import { InfoTip } from './info-tip';
 import { Dialog } from './modal';
+import { GatewayCertificate } from './gateway-certificate';
 import {
   getSecurityInventory,
   setSecurityControl,
@@ -122,6 +123,7 @@ export function SecurityPage({ csrfToken, canManage, themeLabel, helixVersion, o
         }
       />
       <InlineError message={error} />
+      <GatewayCertificate />
       <section class="security-identity">
         <div><span>Helix</span><strong>{helixVersion ?? '—'}</strong><small>{themeLabel} theme</small></div>
         <div><span>Kernel</span><strong>{inventory?.facts.kernel ?? '—'}</strong><small>Observed from this host</small></div>

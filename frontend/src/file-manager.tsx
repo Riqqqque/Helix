@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError } from './api';
 import { createDirectory, createFile, getDirectory, readTextFile, renameFile, trashFile, writeTextFile, type DirectoryListing, type FileEntry, type TextFile } from './control-api';
-import { InlineError, ProgressBar } from './dashboard-ui';
-import { droppedTransferFiles, MAX_STORAGE_UPLOAD_BYTES, uploadHostFile } from './file-upload';
+import { InlineError } from './dashboard-ui';
+import { droppedTransferFiles, MAX_STORAGE_UPLOAD_BYTES } from './file-upload';
+import { startFileTransfer } from './file-transfer';
+import { useFileTransfer } from './file-transfer-status';
 import { formatBytes, formatTimestamp } from './format';
 import { Icon } from './icons';
 import { Dialog } from './modal';
@@ -101,8 +103,9 @@ export function FileManager({ csrfToken, onSessionExpired, initialPath, root, in
   const [busy, setBusy] = useState(false);
   const [analysisOpen, setAnalysisOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
-  const [uploadLabel, setUploadLabel] = useState<string | null>(null);
+  const transfer = useFileTransfer(csrfToken);
+  const uploading = transfer?.running ? transfer.parent : null;
+  const priorUpload = useRef<string | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const activeLoad = useRef<AbortController | null>(null);
   const pageSizeRef = useRef(50);
@@ -207,36 +210,22 @@ export function FileManager({ csrfToken, onSessionExpired, initialPath, root, in
     }
   };
 
-  const uploadFiles = async (files: File[]): Promise<void> => {
-    if (!listing?.writable || files.length === 0) return;
-    setBusy(true);
-    setError(null);
-    try {
-      for (const [index, file] of files.entries()) {
-        setUploadLabel(files.length === 1 ? file.name : `${file.name} (${index + 1} of ${files.length})`);
-        setUploadPercent(0);
-        await uploadHostFile({
-          file,
-          purpose: 'storage',
-          parent: path,
-          csrfToken,
-          onProgress: setUploadPercent,
-        });
-      }
-      await load(path, cursorHistory[pageIndex] ?? null, pageIndex);
-    } catch (requestError) {
-      if (isSessionError(requestError)) onSessionExpired();
-      else setError(describeError(requestError));
-    } finally {
-      setBusy(false);
-      setUploadPercent(null);
-      setUploadLabel(null);
-      setDragging(false);
-      if (fileInput.current !== null) fileInput.current.value = '';
+  useEffect(() => {
+    const previous = priorUpload.current;
+    priorUpload.current = uploading;
+    if (previous === path && uploading === null && !activeLoad.current && (!root || isWithinRoot(path, root.path))) {
+      void load(path, cursorHistory[pageIndex] ?? null, pageIndex);
     }
+  }, [uploading, path, load, cursorHistory, pageIndex, root]);
+
+  const uploadFiles = (files: File[]): void => {
+    if (!listing?.writable || listing.path !== path || (root && !isWithinRoot(path, root.path))) return;
+    setDragging(false);
+    setError(null);
+    void startFileTransfer(path, files, csrfToken).catch((requestError: unknown) => setError(describeError(requestError)));
   };
 
-  const canUpload = Boolean(listing?.writable || interceptUpload) && !busy && !loading;
+  const canUpload = Boolean(listing?.writable || interceptUpload) && !busy && !loading && uploading === null;
   const incoming = (files: File[], data?: DataTransfer): void => {
     if (!canUpload) return;
     const upload = listing?.writable ? () => void uploadFiles(files) : null;
@@ -335,12 +324,6 @@ export function FileManager({ csrfToken, onSessionExpired, initialPath, root, in
         </div>
       </div>
       <InlineError message={error} />
-      {uploadPercent !== null && (
-        <div class="file-upload-progress" role="status">
-          <span>Uploading {uploadLabel}</span>
-          <ProgressBar value={uploadPercent} />
-        </div>
-      )}
       <div class="file-table-wrap">
         <table class="data-table file-table">
           <thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Modified</th><th>Mode</th><th><span class="sr-only">Actions</span></th></tr></thead>

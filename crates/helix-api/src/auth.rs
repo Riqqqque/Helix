@@ -66,6 +66,8 @@ pub(crate) fn routes() -> Router<ApiState> {
             "/auth/session-expiry",
             get(session_expiry).put(update_session_expiry),
         )
+        .route("/auth/sessions", get(session_activity))
+        .route("/auth/sessions/revoke", post(revoke_other_sessions))
         .route("/auth/logout", post(logout))
 }
 
@@ -1331,6 +1333,57 @@ async fn rotate_csrf(
         }),
     )
         .into_response())
+}
+
+async fn session_activity(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    require_session(&state, &headers).await?;
+    let session_hash = session_hash_from_headers(&headers)?;
+    let csrf_hash = csrf_hash_from_headers(&headers)?;
+    let databases = Arc::clone(&state.databases);
+    let activity = run_blocking_state(&state.blocking_tasks, move || {
+        databases
+            .state()
+            .session_activity(&session_hash, &csrf_hash, now_unix_ms())
+    })
+    .await?
+    .ok_or(ApiError::AuthenticationRequired)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(activity)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeOtherSessionsRequest {
+    confirm: bool,
+}
+
+async fn revoke_other_sessions(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Result<Json<RevokeOtherSessionsRequest>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    validate_post_headers(&headers)?;
+    require_session(&state, &headers).await?;
+    let Json(request) = body.map_err(map_json_rejection)?;
+    if !request.confirm {
+        return Err(ApiError::InvalidJson);
+    }
+    let session_hash = session_hash_from_headers(&headers)?;
+    let csrf_hash = csrf_hash_from_headers(&headers)?;
+    let databases = Arc::clone(&state.databases);
+    let revoked = run_blocking_state(&state.blocking_tasks, move || {
+        databases
+            .state()
+            .revoke_other_sessions(&session_hash, &csrf_hash, now_unix_ms())
+    })
+    .await?
+    .ok_or(ApiError::AuthenticationRequired)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "revoked": revoked })),
+    ))
 }
 
 async fn logout(

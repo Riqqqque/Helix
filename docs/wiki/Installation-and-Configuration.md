@@ -226,6 +226,8 @@ docker exec server-dashboard-gateway openssl x509 -in /var/lib/helix-tls/identit
 4. Repeat on each client. If a fingerprint differs unexpectedly, stop and
    investigate. Never turn off certificate checks to get past a warning.
 
+Open **Security → Gateway certificate** to check the expiry reported by Helix. The panel warns during the last 30 days. Verify the browser certificate separately if using another proxy. The expiry indicator never replaces the certificate or changes trust.
+
 The certificate lasts 825 days. The `gateway-tls` Docker volume preserves it
 across container replacements. Keep that volume private and separate from
 the dashboard database. Helix does not silently replace a damaged or expired

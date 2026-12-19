@@ -339,6 +339,22 @@ BEGIN
 END;
 "#;
 
+const SECURITY_MIGRATION_12: &str = r#"
+CREATE TABLE user_preference_history (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    updated_at_unix_ms INTEGER NOT NULL CHECK (updated_at_unix_ms >= 0),
+    preferences_json TEXT NOT NULL CHECK (
+        length(CAST(preferences_json AS BLOB)) BETWEEN 2 AND 65536
+        AND json_valid(preferences_json)
+        AND json_type(preferences_json) = 'object'
+    ),
+    PRIMARY KEY (user_id, revision)
+) STRICT;
+
+CREATE INDEX user_preference_timeline ON user_preference_history(user_id, revision, updated_at_unix_ms);
+"#;
+
 const SECURITY_MIGRATION_5: &str = r#"
 CREATE TABLE user_preferences (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -719,6 +735,17 @@ pub(super) fn migrate_terminal_capability(
     connection: &mut rusqlite::Connection,
 ) -> Result<(), StateError> {
     apply_migration(connection, 7, "terminal-capability", SECURITY_MIGRATION_7)
+}
+
+pub(super) fn migrate_preference_history(
+    connection: &mut rusqlite::Connection,
+) -> Result<(), StateError> {
+    apply_migration(
+        connection,
+        12,
+        "home-version-history",
+        SECURITY_MIGRATION_12,
+    )
 }
 
 pub(super) fn migrate_session_expiry(
@@ -1566,6 +1593,42 @@ impl StateDatabase {
         load_user_preferences(&connection, user_id)
     }
 
+    /// Return only revision numbers and save times. Private Home content is fetched on demand.
+    pub fn home_history(&self, user_id: &str) -> Result<Vec<(i64, i64)>, StateError> {
+        require_identifier(user_id, "invalid user identifier")?;
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT revision, updated_at_unix_ms FROM user_preference_history
+             WHERE user_id = ?1 ORDER BY revision DESC LIMIT 64",
+        )?;
+        Ok(statement
+            .query_map([user_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn home_version(
+        &self,
+        user_id: &str,
+        revision: i64,
+    ) -> Result<Option<UserPreferencesRecord>, StateError> {
+        require_identifier(user_id, "invalid user identifier")?;
+        let connection = self.lock()?;
+        Ok(connection
+            .query_row(
+                "SELECT preferences_json, updated_at_unix_ms FROM user_preference_history
+                 WHERE user_id = ?1 AND revision = ?2",
+                params![user_id, revision],
+                |row| {
+                    Ok(UserPreferencesRecord {
+                        revision,
+                        preferences_json: row.get(0)?,
+                        updated_at_unix_ms: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     pub fn update_user_preferences(
         &self,
         input: UserPreferencesUpdateInput<'_>,
@@ -1638,6 +1701,7 @@ impl StateDatabase {
                 return Ok(UserPreferencesUpdateOutcome::Conflict(None));
             }
         } else {
+            archive_previous_home(&transaction, input.user_id, input.preferences_json)?;
             let updated = transaction.execute(
                 "UPDATE user_preferences
                  SET revision = ?1, preferences_json = ?2,
@@ -1653,7 +1717,7 @@ impl StateDatabase {
             )?;
             if updated != 1 {
                 let current = load_user_preferences(&transaction, input.user_id)?;
-                transaction.commit()?;
+                transaction.rollback()?;
                 return Ok(UserPreferencesUpdateOutcome::Conflict(current));
             }
         }
@@ -1983,6 +2047,40 @@ fn parse_user_status(value: &str) -> Result<UserStatus, StateError> {
     }
 }
 
+// Only layout and widget edits create recovery points. Selecting another Home
+// changes the active widget mirror, but leaves the collection itself untouched.
+fn archive_previous_home(
+    transaction: &Transaction<'_>,
+    user_id: &str,
+    next_json: &str,
+) -> Result<(), StateError> {
+    let saved = transaction.execute(
+        "INSERT INTO user_preference_history (user_id, revision, updated_at_unix_ms, preferences_json)
+         SELECT user_id, revision, updated_at_unix_ms, preferences_json FROM user_preferences
+         WHERE user_id = ?1 AND
+            coalesce(json_extract(preferences_json, '$.homeTemplates'),
+                     json_extract(preferences_json, '$.homeWidgets'))
+            IS NOT coalesce(json_extract(?2, '$.homeTemplates'), json_extract(?2, '$.homeWidgets'))",
+        params![user_id, next_json],
+    )?;
+    if saved != 0 {
+        // Keep the latest 48 edits plus the earliest version from each of the
+        // last 16 distinct UTC save days. Typing bursts cannot evict those days.
+        transaction.execute(
+            "DELETE FROM user_preference_history
+             WHERE user_id = ?1 AND revision NOT IN (
+                SELECT revision FROM user_preference_history
+                WHERE user_id = ?1 ORDER BY revision DESC LIMIT 48
+             ) AND revision NOT IN (
+                SELECT min(revision) FROM user_preference_history WHERE user_id = ?1
+                GROUP BY updated_at_unix_ms / 86400000 ORDER BY min(revision) DESC LIMIT 16
+             )",
+            [user_id],
+        )?;
+    }
+    Ok(())
+}
+
 fn load_user_preferences(
     connection: &rusqlite::Connection,
     user_id: &str,
@@ -2243,6 +2341,14 @@ impl StateDatabase {
             transaction.commit()?;
             return Ok(None);
         }
+        // Changing the lifetime must never bring an already expired login back.
+        transaction.execute(
+            "UPDATE sessions SET revoked_at_unix_ms = max(?1, created_at_unix_ms)
+             WHERE revoked_at_unix_ms IS NULL
+               AND (absolute_expires_at_unix_ms <= ?1 OR last_seen_at_unix_ms > ?1
+                    OR last_seen_at_unix_ms <= ?2)",
+            params![now_unix_ms, idle_cutoff(now_unix_ms, current_expires)],
+        )?;
         transaction.execute(
             "UPDATE security_state SET session_expiry_enabled = ?1 WHERE singleton = 1",
             [i64::from(expires)],
@@ -2299,6 +2405,130 @@ impl StateDatabase {
             expires,
             absolute_expires_at_unix_ms: updated_absolute,
         }))
+    }
+
+    /// Project only sign-in times and allowlisted security events. Audit targets,
+    /// correlation IDs and session credentials never enter the response.
+    pub fn session_activity(
+        &self,
+        session_hash: &SessionTokenHash,
+        csrf_hash: &CsrfTokenHash,
+        now_unix_ms: i64,
+    ) -> Result<Option<serde_json::Value>, StateError> {
+        require_nonnegative_time(now_unix_ms)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let Some((session, expires)) =
+            security_session(&transaction, session_hash, csrf_hash, now_unix_ms)?
+        else {
+            return Ok(None);
+        };
+        let sessions = transaction
+            .prepare(
+                "SELECT id = ?1 AS is_current, created_at_unix_ms, last_seen_at_unix_ms,
+                        absolute_expires_at_unix_ms
+                 FROM sessions
+                 WHERE user_id = ?2 AND auth_version = ?3 AND revoked_at_unix_ms IS NULL
+                   AND absolute_expires_at_unix_ms > ?4 AND last_seen_at_unix_ms <= ?4
+                   AND last_seen_at_unix_ms > ?5
+                 ORDER BY is_current DESC, last_seen_at_unix_ms DESC, id LIMIT ?6",
+            )?
+            .query_map(
+                params![
+                    session.session_id,
+                    session.user_id,
+                    session.user_auth_version,
+                    now_unix_ms,
+                    idle_cutoff(now_unix_ms, expires),
+                    MAX_SESSION_ROWS_PER_USER,
+                ],
+                |row| {
+                    let seen: i64 = row.get(2)?;
+                    let absolute: i64 = row.get(3)?;
+                    let expiry = if expires {
+                        absolute.min(seen.saturating_add(SESSION_IDLE_LIFETIME_MS))
+                    } else {
+                        absolute
+                    };
+                    Ok(serde_json::json!({
+                        "current": row.get::<_,bool>(0)?,
+                        "createdAtUnixMs": row.get::<_,i64>(1)?,
+                        "lastSeenAtUnixMs": seen,
+                        "expiresAtUnixMs": expiry,
+                    }))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        // Failed sign-ins have no authenticated actor. Only show failures
+        // explicitly tied to this account, never anonymous or global attempts.
+        let events = transaction
+            .prepare(
+                "SELECT occurred_at_unix_ms, action, outcome FROM audit_events
+                 WHERE (actor_user_id = ?1 AND action IN (
+                     'owner.claimed', 'authentication.succeeded', 'account.owner_updated',
+                     'account.owner_update_password_rejected', 'session.revoked',
+                     'session.others_revoked', 'session.expiry.enabled', 'session.expiry.disabled',
+                     'terminal.password_rejected', 'terminal.session_opened',
+                     'terminal.session_closed', 'terminal.session_failed', 'api_token.created',
+                     'api_token.revoked', 'api_token.rotated', 'api_token.revealed'))
+                    OR (actor_user_id IS NULL AND target_type = 'user' AND target_id = ?1
+                        AND action IN ('authentication.failed', 'authentication.session_rejected'))
+                 ORDER BY occurred_at_unix_ms DESC, id LIMIT 30",
+            )?
+            .query_map([&session.user_id], |row| {
+                Ok(serde_json::json!({
+                    "occurredAtUnixMs": row.get::<_,i64>(0)?,
+                    "action": row.get::<_,String>(1)?,
+                    "outcome": row.get::<_,String>(2)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        transaction.commit()?;
+        Ok(Some(
+            serde_json::json!({ "sessions": sessions, "events": events }),
+        ))
+    }
+
+    pub fn revoke_other_sessions(
+        &self,
+        session_hash: &SessionTokenHash,
+        csrf_hash: &CsrfTokenHash,
+        now_unix_ms: i64,
+    ) -> Result<Option<usize>, StateError> {
+        require_nonnegative_time(now_unix_ms)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some((session, expires)) =
+            security_session(&transaction, session_hash, csrf_hash, now_unix_ms)?
+        else {
+            return Ok(None);
+        };
+        let count = transaction.execute(
+            "UPDATE sessions SET revoked_at_unix_ms = ?4
+             WHERE id != ?1 AND user_id = ?2 AND auth_version = ?3 AND revoked_at_unix_ms IS NULL
+               AND absolute_expires_at_unix_ms > ?4 AND last_seen_at_unix_ms <= ?4
+               AND last_seen_at_unix_ms > ?5",
+            params![
+                session.session_id,
+                session.user_id,
+                session.user_auth_version,
+                now_unix_ms,
+                idle_cutoff(now_unix_ms, expires),
+            ],
+        )?;
+        if count > 0 {
+            append_audit(
+                &transaction,
+                now_unix_ms,
+                Some(&session.user_id),
+                "session.others_revoked",
+                Some("user"),
+                Some(&session.user_id),
+                "success",
+            )?;
+        }
+        transaction.commit()?;
+        Ok(Some(count))
     }
 
     pub fn revoke_session(
@@ -2394,6 +2624,29 @@ fn lookup_session_for_lifecycle(
             },
         )
         .optional()?)
+}
+
+fn idle_cutoff(now_unix_ms: i64, expires: bool) -> i64 {
+    if expires {
+        now_unix_ms - SESSION_IDLE_LIFETIME_MS
+    } else {
+        -1
+    }
+}
+
+fn security_session(
+    transaction: &Transaction<'_>,
+    session_hash: &SessionTokenHash,
+    csrf_hash: &CsrfTokenHash,
+    now_unix_ms: i64,
+) -> Result<Option<(SessionRow, bool)>, StateError> {
+    let Some(session) = lookup_session_for_lifecycle(transaction, session_hash)? else {
+        return Ok(None);
+    };
+    let expires = session_expiry_enabled_in(transaction)?;
+    Ok((session_is_current(&session, now_unix_ms, expires)
+        && csrf_matches(&session.csrf_hash, CsrfRequirement::Match(csrf_hash)))
+    .then_some((session, expires)))
 }
 
 fn session_is_current(session: &SessionRow, now_unix_ms: i64, session_expires: bool) -> bool {
@@ -2830,6 +3083,99 @@ mod tests {
             )
             .expect("account audit count");
         assert_eq!(audit_rows, 1);
+    }
+
+    #[test]
+    fn home_versions_keep_recent_edits_and_daily_checkpoints_private() {
+        let (_temp, databases) = open_databases();
+        let state = databases.state();
+        let fixture = claim_owner(state, NOW);
+        let user = &fixture.user_id;
+        for revision in 0..=120 {
+            let json = format!(r#"{{"homeTemplates":[{{"name":"Home {revision}"}}]}}"#);
+            let outcome = state
+                .update_user_preferences(UserPreferencesUpdateInput {
+                    user_id: user,
+                    expected_revision: revision,
+                    preferences_json: &json,
+                    now_unix_ms: NOW + revision.min(19) * 86_400_000,
+                })
+                .expect("save Home");
+            assert!(matches!(outcome, UserPreferencesUpdateOutcome::Updated(_)));
+        }
+        let timeline = state.home_history(user).expect("history");
+        assert_eq!(timeline.len(), 64);
+        assert_eq!(timeline[0].0, 120);
+        assert_eq!(timeline[47].0, 73);
+        assert_eq!(timeline[48].0, 20);
+        assert_eq!(timeline[63].0, 5);
+        let old = state
+            .home_version(user, 20)
+            .expect("lookup")
+            .expect("daily");
+        assert_eq!(
+            old.preferences_json,
+            r#"{"homeTemplates":[{"name":"Home 19"}]}"#
+        );
+        assert_eq!(state.home_version(user, 4).expect("expired"), None);
+        let other = "00000000-0000-0000-0000-000000000022";
+        assert!(state.home_history(other).expect("other history").is_empty());
+        assert_eq!(state.home_version(other, 20).expect("other lookup"), None);
+        // A stale save and a change to an unrelated setting create no versions.
+        for expected_revision in [0, 121] {
+            let outcome = state
+                .update_user_preferences(UserPreferencesUpdateInput {
+                    user_id: user,
+                    expected_revision,
+                    preferences_json: r#"{"homeTemplates":[{"name":"Home 120"}],"metricsRefreshMs":5000}"#,
+                    now_unix_ms: NOW,
+                })
+                .expect("preference update");
+            assert_eq!(
+                matches!(outcome, UserPreferencesUpdateOutcome::Updated(_)),
+                expected_revision == 121
+            );
+        }
+        assert_eq!(state.home_history(user).expect("unchanged"), timeline);
+    }
+
+    #[test]
+    fn home_archive_failure_keeps_the_previous_preferences() {
+        let (_temp, databases) = open_databases();
+        let state = databases.state();
+        let fixture = claim_owner(state, NOW);
+        let save = |revision, json| {
+            state.update_user_preferences(UserPreferencesUpdateInput {
+                user_id: &fixture.user_id,
+                expected_revision: revision,
+                preferences_json: json,
+                now_unix_ms: NOW,
+            })
+        };
+        save(0, r#"{"homeWidgets":["legacy"]}"#).expect("save");
+        state
+            .lock()
+            .expect("lock")
+            .execute_batch(
+                "CREATE TEMP TRIGGER failed_snapshot BEFORE INSERT ON user_preference_history
+             BEGIN SELECT RAISE(ABORT, 'simulated write error'); END;",
+            )
+            .expect("fail archive writes");
+        assert!(save(1, r#"{"homeTemplates":[]}"#).is_err());
+        assert_eq!(
+            state
+                .user_preferences(&fixture.user_id)
+                .expect("saved")
+                .expect("existing")
+                .revision,
+            1
+        );
+        assert!(
+            state
+                .home_history(&fixture.user_id)
+                .expect("timeline")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -4141,6 +4487,130 @@ mod tests {
                 .expect("move last seen near absolute expiry");
         }
         assert!(authenticate_at(NOW + SESSION_ABSOLUTE_LIFETIME_MS).is_none());
+    }
+
+    #[test]
+    fn session_management_rechecks_proofs_and_scopes_sessions_and_activity() {
+        let (_temp, databases) = open_databases();
+        let state = databases.state();
+        let owner = claim_owner(state, NOW);
+        let owner_version = state
+            .credential_by_login("owner", NOW)
+            .unwrap()
+            .unwrap()
+            .auth_version;
+        seed_imported_sessions(state, &owner.user_id, owner_version, 2);
+        let foreign = Uuid::new_v4().to_string();
+        {
+            let mut connection = state.lock().unwrap();
+            let tx = connection.transaction().unwrap();
+            tx.execute(
+                "INSERT INTO users (id, login_name, display_name, password_phc,
+                    password_policy_version, status, created_at_unix_ms, updated_at_unix_ms)
+                 SELECT ?1, 'other', 'Other', password_phc, password_policy_version,
+                    'active', created_at_unix_ms, updated_at_unix_ms FROM users WHERE id = ?2",
+                params![foreign, owner.user_id],
+            )
+            .unwrap();
+            tx.execute(
+                "UPDATE sessions SET user_id = ?1, auth_version = (SELECT auth_version FROM users WHERE id = ?1)
+                 WHERE token_hash = ?2",
+                params![foreign, imported_session_token_hash(1)],
+            )
+            .unwrap();
+            for target in [&owner.user_id, &foreign] {
+                append_audit(
+                    &tx,
+                    NOW + 3,
+                    None,
+                    "authentication.failed",
+                    Some("user"),
+                    Some(target),
+                    "denied",
+                )
+                .unwrap();
+            }
+            append_audit(
+                &tx,
+                NOW + 4,
+                Some(&foreign),
+                "terminal.session_opened",
+                Some("terminal"),
+                None,
+                "success",
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let list = |csrf: &CsrfTokenHash| {
+            state
+                .session_activity(&owner.session_hash, csrf, NOW + 6)
+                .unwrap()
+        };
+        let revoke = |csrf: &CsrfTokenHash| {
+            state
+                .revoke_other_sessions(&owner.session_hash, csrf, NOW + 5)
+                .unwrap()
+        };
+        assert!(list(&csrf_hash(99)).is_none());
+        assert!(revoke(&csrf_hash(99)).is_none());
+        let snapshot = list(&owner.csrf_hash).unwrap();
+        assert_eq!(snapshot["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot["sessions"][0]["current"], true);
+        assert_eq!(snapshot["sessions"][1]["current"], false);
+        assert_eq!(snapshot["events"][0]["action"], "authentication.failed");
+        assert_eq!(snapshot["events"][1]["action"], "owner.claimed");
+        assert!(!snapshot.to_string().contains(&owner.user_id));
+        assert_eq!(revoke(&owner.csrf_hash), Some(1));
+        assert_eq!(revoke(&owner.csrf_hash), Some(0));
+        let snapshot = list(&owner.csrf_hash).unwrap();
+        assert_eq!(snapshot["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["events"][0]["action"], "session.others_revoked");
+        let imported =
+            |sequence| SessionTokenHash::from_digest(imported_session_token_hash(sequence));
+        assert!(
+            state
+                .session_is_current_without_touch(&imported(1), NOW + 6)
+                .unwrap()
+        );
+        assert!(
+            state
+                .revoke_other_sessions(&imported(0), &csrf_hash(0x5a), NOW + 6)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn changing_session_policy_cannot_reactivate_idle_sign_ins() {
+        let (_temp, databases) = open_databases();
+        let state = databases.state();
+        let owner = claim_owner(state, NOW);
+        let owner_version = state
+            .credential_by_login("owner", NOW)
+            .unwrap()
+            .unwrap()
+            .auth_version;
+        seed_imported_sessions(state, &owner.user_id, owner_version, 1);
+        let second = SessionTokenHash::from_digest(imported_session_token_hash(0));
+        let now = NOW + SESSION_IDLE_LIFETIME_MS;
+        let snapshot = state
+            .session_activity(&second, &csrf_hash(0x5a), now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["sessions"][0]["expiresAtUnixMs"], now + 1);
+        for expires in [false, true] {
+            state
+                .set_session_expiry(&second, expires, now)
+                .unwrap()
+                .unwrap();
+            assert!(
+                !state
+                    .session_is_current_without_touch(&owner.session_hash, now)
+                    .unwrap()
+            );
+        }
     }
 
     #[test]

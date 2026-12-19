@@ -11,6 +11,9 @@ export const dashboardSectionIds = [
   'hooks',
   'strands',
   'globe',
+  'recovery',
+  'health',
+  'activity',
   'settings',
 ] as const;
 

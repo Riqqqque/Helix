@@ -435,6 +435,7 @@ fn scope(request: &BrokerRequest) -> Option<(&str, &'static str)> {
             (instance_id, "backups.read")
         }
         RestoreBackup { instance_id, .. }
+        | VerifyBackup { instance_id, .. }
         | TrashBackup { instance_id, .. }
         | RestoreTrashedBackup { instance_id, .. }
         | SetBackupPolicy { instance_id, .. }

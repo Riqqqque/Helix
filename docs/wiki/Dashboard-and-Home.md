@@ -138,6 +138,36 @@ the port. For a custom icon, use an HTTPS image address. Browsers can block
 an HTTP image on a secure page. If no icon loads, the tile shows the first
 letter of its name.
 
+### Shortcut folders and local listeners
+
+Use **Add shortcut** or a shortcut’s widget settings to enter an optional
+folder such as `Media/TV`. Choose a folder above the grid to see just those
+shortcuts, including its subfolders. **All widgets** returns to the full Home.
+Folders can be four levels deep with a combined limit of 96 characters.
+Clearing the folder moves a shortcut back to the top level.
+
+A dot on a shortcut means the latest host inventory reported a matching TCP
+listener for that local IP address and port. Helix does not visit the URL or
+test whether the application answers. A missing dot can also mean a hostname
+was used, a host port was omitted from inventory or data is stale.
+
+### Local service shortcuts
+
+Open **Customize → Add widget → Local services** to find Plex, Immich, Seerr,
+Jellyfin, Jellyseerr and Overseerr on this host. Choose a private address
+if the host has several, review the HTTP address and select **Pin**. A running
+Docker image must publish the app's TCP port, or a matching process must
+listen on its standard port. Host port mappings are supported. Use a manual
+shortcut for reverse proxies, HTTPS or apps that use a different internal port.
+
+A pinned service shows **Listening** when the host reports a matching TCP
+socket, **Published** when only Docker reports the mapping, or **Unknown**
+when neither can be confirmed. Unknown does not mean the app is down. Helix
+uses local icons, the existing host inventory and a shared Docker read while
+these widgets are in use. It does not scan the LAN, query the app, require
+media credentials or report playback activity. Open a shortcut to visit
+the service yourself. Editing its URL converts it to a regular shortcut.
+
 ### Editing the layout
 
 Choose **Customize**. Home is a 12-column grid with 52-pixel rows.
@@ -152,6 +182,9 @@ Choose **Customize**. Home is a 12-column grid with 52-pixel rows.
   **Use Home color**), and **Copy to another Home**. Notes also have **Quick
   editing**; Globe has **Data motion**.
 - **Remove:** in the widget toolbar.
+- **Mobile order** lets you reorder widgets on a narrow screen without
+  moving them on the desktop grid. Choose **Use desktop order** to follow
+  the grid again. This setting syncs with the Home.
 - **Done editing** leaves layout mode. Check the save status before closing the tab.
 
 ### Copy and paste
@@ -211,6 +244,19 @@ the Home page to bring them back.
 Select the expand icon in a note’s header to open a larger view of the
 same pages. **Quick editing** in the widget settings controls whether
 you can type there. Close the dialog to return to the grid.
+
+Choose **Preview** for simple Markdown. Start a line with `# ` for a
+heading, `- ` for a bullet, or `- [ ] ` for a task. Use `**bold**`,
+`*italic*`, `~~crossed out~~` or backticks for inline code. HTML and
+links stay plain text. Checkboxes work when quick editing or layout mode
+is on. **Write** returns to the source text.
+
+Choose **Reminder**, enter text and a local date and time, and choose
+**Add reminder**. The reminder becomes a task on the current note page.
+While this Home is open outside layout mode, due tasks appear above the
+grid. Select a task to open its note and check it off in Preview. Due times
+follow the device’s local time zone. No notification is sent while the
+dashboard is closed or another page is active.
 
 Notes are stored with your other preferences. They are not an encrypted vault.
 Addresses and reminders are fine; keep passwords, keys, tokens, and recovery
@@ -298,6 +344,51 @@ any hex color, each with its own reset. Only `#rrggbb` values are accepted.
 
 The theme is saved in this browser only. The three colors sync with your other
 preferences.
+
+## Recover a previous Home
+
+Open **Recovery → Home history** and choose a saved version. Each time you
+change a previously saved Home, Helix keeps a copy of the previous layouts
+and widgets in your account's dashboard database. Switching between Homes
+or changing unrelated settings does not use a history slot. The version list
+contains only save times and revision numbers. Selecting a version loads its
+contents. Expand a widget to read its note pages or inspect a shortcut without
+visiting the link.
+
+- **Restore** on one widget replaces that widget in its current position.
+  A removed widget gets a free position. If its Home was deleted, Helix
+  recreates that Home with just the selected widget.
+- **Restore Home** replaces the selected layout and all its widgets,
+  including any added since that version. This also works for a deleted Home.
+- Review the change and choose **Confirm restore**. Other Homes, the active
+  selection and account settings stay as they are. If a newer save arrives,
+  Helix asks you to review again. Restore waits for current edits to sync
+  and refuses a change that exceeds the Home or account limits.
+
+Helix keeps the 48 most recent saved versions plus the earliest version on
+each of the last 16 distinct UTC save dates, up to 64 versions per account.
+These sets can overlap. A deleted shortcut or note can still appear in those
+versions and in backups. History begins with changes made after this feature
+is installed. Keep an off-drive [dashboard backup](https://github.com/Riqqqque/Helix/wiki/Security-and-Recovery#backing-up-helixs-own-state)
+in case the database itself is lost.
+
+### Protect an unsynced draft
+
+In **Recovery → Home history**, choose **Save encrypted copy** to download
+all Homes as they appear in this tab, including edits waiting to sync.
+Use a unique passphrase of at least 14 characters. Keep the passphrase
+separate from the file. Helix cannot reset it. Check your download by
+opening it before closing a tab with important unsaved edits.
+
+**Open encrypted file** reads a `.helix-home` file up to 4 MiB and shows
+a preview. Choose a Home or widget and confirm a restore only after reviewing
+its contents. Opening the file alone never changes your Homes. If Home sync
+is paused, you can still read the preview and copy text.
+
+Encryption and decryption use the browser's Web Crypto API over a secure
+connection. The passphrase stays on the device. File encryption protects
+that download only. Browser drafts, the dashboard database and older
+**Export this Home** JSON files remain separate. Protect those copies too.
 
 ## How preferences sync
 
