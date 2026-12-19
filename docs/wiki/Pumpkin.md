@@ -12,7 +12,9 @@ x86-64 and ARM64 release assets are supported.
 ## Versions and compatibility
 
 The version list shows published Pumpkin release tags, such as
-`0.1.0-dev+26.2-26.45` (Java 26.2 and Bedrock 1.26.45), not Minecraft versions.
+[`0.3.0+26.4-26.70`](https://github.com/Pumpkin-MC/Pumpkin/releases/tag/0.3.0%2B26.4-26.70)
+for Java 26.4 and Bedrock 26.70. Modern Linux releases use Ubuntu 24.04
+for their glibc dependencies. Older musl releases keep the Alpine runtime.
 Moving nightly builds are left out on purpose. Pumpkin is still under heavy
 development; a working server does not mean full vanilla behavior.
 
@@ -39,8 +41,8 @@ for what was and was not tested.
 Java uses the Minecraft TCP port. Bedrock uses NetherNet on a **separate port,
 both TCP and UDP**. Set it when you create the server, or leave it blank and Helix
 reserves a second free number from the Minecraft port pool. Helix checks both
-protocols and existing Helix and AMP claims. RCON is published only on the host's
-loopback address, never as a game port.
+protocols and existing Helix and AMP claims. Current Pumpkin releases no longer include RCON. Helix provides a read-only
+log view. Older musl releases keep the loopback-only RCON port.
 
 For LAN play, use the addresses on Overview. For internet play, forward Java TCP
 and Bedrock TCP and UDP to the host yourself. Behind NAT, Bedrock also needs

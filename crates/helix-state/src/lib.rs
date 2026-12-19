@@ -59,7 +59,7 @@ pub use strands::{
     StrandInstallInput, StrandKvEntry, StrandOrigin, StrandPackageRecord, StrandPackageSummary,
 };
 
-pub const STATE_SCHEMA_VERSION: i64 = 11;
+pub const STATE_SCHEMA_VERSION: i64 = 12;
 pub const METRICS_SCHEMA_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const DAEMON_LEASE_FILE: &str = ".helixd.lock";
@@ -741,6 +741,9 @@ fn migrate_state(
     }
     if current < 11 {
         machines::migrate_machines(connection)?;
+    }
+    if current < 12 {
+        security::migrate_preference_history(connection)?;
     }
     Ok(())
 }
@@ -1452,6 +1455,9 @@ fn validate_state_semantics(
     if expected_schema_version >= 11 {
         required_tables.push("machines");
     }
+    if expected_schema_version >= 12 {
+        required_tables.push("user_preference_history");
+    }
     for table in required_tables {
         let strict = connection
             .query_row(
@@ -1530,7 +1536,7 @@ fn validate_state_semantics(
             (7, "terminal-capability".to_owned()),
             (8, "installable-ui-strands".to_owned()),
         ],
-        9..=11 => vec![
+        9..=12 => vec![
             (1, "foundational-state".to_owned()),
             (2, "owner-authentication".to_owned()),
             (3, "recoverable-secret-storage".to_owned()),
@@ -1555,6 +1561,9 @@ fn validate_state_semantics(
     }
     if expected_schema_version >= 11 {
         expected_migrations.push((11, "rack-machines".to_owned()));
+    }
+    if expected_schema_version >= 12 {
+        expected_migrations.push((12, "home-version-history".to_owned()));
     }
     if migration_rows != expected_migrations {
         failures.push("schema_migrations rows do not match the declared state schema".to_owned());

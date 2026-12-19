@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { previewWarning, upgradeOptions, versionChoice } from './minecraft-versions';
 import {
   getMinecraftPortPolicy,
   saveMinecraftPortPolicy,
@@ -124,6 +125,39 @@ describe('file manager API', () => {
 });
 
 describe('Minecraft version catalog', () => {
+  it('displays both Pumpkin client versions and excludes older releases', () => {
+    const versions = ['0.3.0+26.4-26.70', '0.2.2+26.3-26.60', '0.2.1+26.3-26.51'];
+    const catalog = { software: 'pumpkin' as const, versions, allowsLatest: true, latestVersion: '0.3.0+26.4-26.70' };
+    expect(versionChoice(catalog, catalog.latestVersion)).toBe('0.3.0 · Java 26.4 · Bedrock 26.70');
+    expect(upgradeOptions(catalog, '26.3', '0.2.2+26.3-26.60').versions).toEqual([catalog.latestVersion]);
+    expect(upgradeOptions(catalog, '26.4', catalog.latestVersion).versions).toEqual([]);
+  });
+
+  it('offers preview loaders explicitly without proposing a beta or a downgrade', async () => {
+    const catalog = {
+      schema_version: 1, software: 'neo_forge', allows_latest: true,
+      latest_version: '26.3', versions: ['26.4.1', '26.3', '1.21.1'],
+      loader_builds: [
+        { version: '26.4.1', loader: '26.4.1.3-beta', preview: true },
+        { version: '26.3', loader: '26.3.0.119', preview: false },
+        { version: '1.21.1', loader: '21.1.265', preview: false },
+      ],
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(catalog)))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...catalog, latest_version: '26.4.1' })));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await getMinecraftVersions('neoforge', 'csrf');
+    expect(result.software).toBe('neoforge');
+    expect(versionChoice(result, '26.4.1')).toContain('26.4.1.3-beta');
+    expect(previewWarning(result, '26.4.1')).toContain('beta');
+    expect(previewWarning(result, '26.3')).toBeNull();
+    expect(upgradeOptions(result, '1.21.1').selected).toBe('26.3');
+    expect(upgradeOptions(result, '26.3')).toEqual({ versions: ['26.4.1'], selected: '' });
+    expect(upgradeOptions(result, '26.4.1')).toEqual({ versions: [], selected: '' });
+    await expect(getMinecraftVersions('neoforge', 'csrf')).rejects.toThrow(/inconsistent/);
+  });
+
   it('loads published releases for the selected software', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       schema_version: 1,

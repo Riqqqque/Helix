@@ -1,0 +1,24 @@
+.helix-preflight {
+  display: grid;
+  gap: 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.helix-preflight__versions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr));
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.helix-preflight__versions > div { display: grid; gap: 4px; }
+.helix-preflight__versions span, .helix-preflight p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.helix-preflight p { margin: 4px 0 0; }
+.helix-preflight summary { cursor: pointer; font-weight: 700; }
+.helix-preflight details p { max-height: 200px; overflow: auto; white-space: pre-wrap; }

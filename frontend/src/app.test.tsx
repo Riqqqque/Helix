@@ -25,6 +25,10 @@ describe('dashboard shell', () => {
     expect(switchResults(['home'], [server], 'valley')).toEqual([]);
     expect(switchResults(['servers'], [server], ' VAL ')[0]?.href).toBe('#servers/amp%3A1234abcd');
     expect(switchResults(['storage'], [], 'disk')[0]?.href).toBe('#storage');
+    const native = { ...server, manager: 'helix', id: 'helix:123', kind: 'minecraft' } as ManagedServer;
+    expect(switchResults(['servers'], [native], 'Valley crash doctor')[0]?.href).toBe('#servers/helix%3A123?tab=console');
+    expect(switchResults(['servers'], [native], 'files valley')[0]?.href).toBe('#servers/helix%3A123?tab=files');
+    expect(switchResults(['home'], [native], 'Valley backups')).toEqual([]);
     vi.stubGlobal('localStorage', { getItem: () => JSON.stringify([server.id]) });
     expect(switchResults(['servers'], [server], 'valley')).toEqual([]);
     const html = render(<Dashboard {...dashboardProps} />);
@@ -59,7 +63,7 @@ describe('dashboard shell', () => {
     const sidebar = markup.match(/<nav[^>]*class="sidebar-nav"[^>]*>.*?<\/nav>/u)?.[0] ?? '';
     const links = Array.from(sidebar.matchAll(/href="([^"]+)"/gu), (match) => match[1]);
 
-    expect(links).toEqual(['#overview', '#home', '#storage', '#network', '#host', '#security', '#terminal', '#machines', '#servers', '#hooks', '#strands', '#settings']);
+    expect(links).toEqual(['#overview', '#home', '#storage', '#network', '#host', '#security', '#terminal', '#machines', '#servers', '#hooks', '#strands', '#recovery', '#settings']);
     expect(sidebar).toContain('>Arrange<');
     expect(sidebar).not.toContain('#globe');
     expect(sidebar).toMatch(/nav-item nav-item--settings/u);

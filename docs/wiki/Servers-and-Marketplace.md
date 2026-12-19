@@ -72,7 +72,7 @@ and plugins can still make outbound connections, including to external relays.
 ### Minecraft
 
 Pick the software and the Minecraft version. Version choices depend on the
-server. [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) uses `nightly-2026-12-14`
+server. [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) uses `nightly-2026-12-17`
 even when you choose the latest option. Paper, Folia, and Leaves
 leave out experimental versions that create would refuse. You also choose the
 player limit, player access and whether to accept the Minecraft EULA.
@@ -107,7 +107,23 @@ the source and window before comparing two results. Missing values mean no
 reliable measurement was available. See the [automation guide](https://github.com/Riqqqque/Helix/wiki/Automation-API)
 for the same operations from a script.
 
+After a player load finishes, choose **Keep as reference** and run a second
+test on the same page. To compare servers, use **Export test** on one server
+and **Compare with file** after the test on the other. The JSON stays on your
+device and includes software, game and Java versions, CPU and memory limits,
+load settings and tick samples. It omits the world seed and server identity.
+Use files you trust. A reference kept on the page goes away when you leave.
 
+Helix compares medians under load. A numerical difference needs at least three
+readings per run with matching player counts, durations, sources and windows.
+It cannot verify equal world activity or background load. Match those conditions
+yourself and repeat the tests before deciding which configuration to keep.
+
+- **Latest stable** follows the publisher's recommended build for Forge and
+  the newest non-beta build for NeoForge. The version list also shows each
+  loader build. Pick an exact game version to use a newer Forge build without
+  a recommendation or an explicitly marked NeoForge beta. Test it on a
+  separate server first. Modpacks keep the versions specified by the pack.
 - Forge uses the official installer. New Forge servers can be created for
   Minecraft 1.12 and newer; Forge modpacks install for any version Forge
   publishes an installer for, back to 1.7.10. From 1.17 Helix launches with the
@@ -196,6 +212,28 @@ Above the tabs the page can show:
   server API. See [Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes).
 - The modpack update banner for modpack servers.
 - **Sign in to Hytale** while a Hytale server waits for a sign-in.
+
+### Explore Java worlds
+
+With server management access, open **Files** and select **Explore world files**.
+Choose a world folder, dimension and region. For servers that split worlds into
+separate folders, select each folder in turn. Helix recognizes legacy worlds,
+the [Java 26.1 storage layout](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-1)
+and custom dimensions directly under a namespace. The size shown is for listed
+Anvil region files only. Expand **player saves** for UUID filenames and sizes.
+The explorer does not open player data.
+
+Select a nearby region in the overhead grid to center it. Color shows the
+region file size. The second map shows the 32 by 32 chunks in that region.
+Click a square or use the X and Z sliders to see a chunk's block coordinates,
+allocated space and last save. The map shows saves, which can happen without
+a player visiting. Helix reads only the selected region's 8 KiB header.
+If a save changes the file during a read, select **Refresh**.
+
+Opening Files alone does not scan a world. The read-only explorer checks up to
+400 root entries, 32 pages of 200 entries per world, 1,600 files per region folder
+and 1,000 per player folder. Partial results are labeled. Restricted entries and
+links are skipped.
 
 ### Players
 
@@ -487,6 +525,46 @@ settings. A stopped server stays stopped, so start it yourself and restore from
   the modpack banner. **Repair files** still works.
 - Custom JARs have no publisher feed; replace the JAR through Files after a
   backup.
+
+### Test a temporary clone
+
+For a stopped managed Java server, choose **Advanced → Test a clone**. Requires
+server management and backup management access. Helix copies installed runtime
+files, selected configuration and add-ons to private storage. It uses the existing
+EULA file, a loopback address, no network access and no published ports.
+The test checks startup twice, then removes the clone. It never registers a
+second server or touches the original game files. Pending file edits must be
+resolved first.
+
+The default is a fresh world. Vanilla, Fabric, Quilt, Forge and NeoForge can opt
+in to a separate copy of a single default `world` folder, including player saves.
+Plugin servers use a fresh world. Custom JARs, Calcite and Pumpkin are excluded.
+A clone omits custom JVM flags, server connection settings and external services.
+It cannot test add-ons that require network access or missing loader downloads.
+
+Limits are 40,000 entries, 1 GiB for the runtime and any world copy together,
+a separate 12 GiB mod allowance and 2 GiB free disk reserve. Links and special
+files in copied folders stop the test. The server remains stopped.
+
+### Test a modpack update
+
+For an available tracked release, choose **Test update** and then **Start
+isolated test**. The server needs to be stopped with no pending edits, a matching
+pack inventory and an existing accepted Minecraft EULA. The trial never stops
+your game, changes your EULA or installs an update.
+
+Helix checks both release IDs, prepares the same verified publisher files used
+for a real update, checks conflicts and copies eligible local mods, configs and
+scripts into temporary storage. Downloads and loader setup require network
+access. The actual modded test starts offline without published ports, using a
+fresh world and default JVM flags. Two successful Minecraft status checks are
+required. Follow progress in **Activity**.
+
+This uses temporary disk, CPU and memory. The trial can fail if a mod needs
+internet access or the runtime and generated files exceed the trial's 1,536 MiB
+temporary filesystem. It cannot validate migration of an existing world.
+**Back up and update** checks the latest compatible release again and retains its
+own backup, validation and rollback steps.
 
 ### Other games
 

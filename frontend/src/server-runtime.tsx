@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { ApiError } from './api';
-import { changeNativeRuntime, getMinecraftVersions, type BrokerJob, type MinecraftSoftware, type NativeServerDetail } from './control-api';
+import { changeNativeRuntime, getMinecraftVersions, type BrokerJob, type MinecraftSoftware, type MinecraftVersionCatalog, type NativeServerDetail } from './control-api';
+import { previewWarning, upgradeOptions, versionChoice } from './minecraft-versions';
 import { CreateJobProgress } from './create-job-progress';
 import { Icon } from './icons';
 import { useJobPolling } from './job-polling';
@@ -38,7 +39,7 @@ export function ServerRuntimeControls({ detail, csrfToken, canManage, onComplete
   const software = runtimeSoftware(detail.software);
   const modes = software === null ? [] : runtimeModes(software, detail.modpack !== null);
   const [mode, setMode] = useState<RuntimeMode>(modes[0]?.id ?? 'repair');
-  const [versions, setVersions] = useState<string[] | null>(null);
+  const [catalog, setCatalog] = useState<MinecraftVersionCatalog | null>(null);
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -54,13 +55,13 @@ export function ServerRuntimeControls({ detail, csrfToken, canManage, onComplete
   };
   const choose = async (next: RuntimeMode) => {
     setMode(next); setConfirmed(false); setError(null);
-    if (next !== 'version' || versions !== null) return;
+    if (next !== 'version' || catalog !== null) return;
     setBusy(true);
     try {
-      const catalog = await getMinecraftVersions(software, csrfToken);
-      setVersions(catalog.versions);
-      const newer = catalog.versions.filter((version) => version !== detail.minecraftVersion);
-      setSelected(catalog.latestVersion !== null && catalog.latestVersion !== detail.minecraftVersion ? catalog.latestVersion : (newer[0] ?? ''));
+      const result = await getMinecraftVersions(software, csrfToken);
+      const choices = upgradeOptions(result, detail.minecraftVersion, detail.build ?? '');
+      setCatalog({ ...result, versions: choices.versions });
+      setSelected(choices.selected);
     } catch (err) { fail(err); } finally { setBusy(false); }
   };
   const submit = async () => {
@@ -82,7 +83,7 @@ export function ServerRuntimeControls({ detail, csrfToken, canManage, onComplete
     <header class="runtime-controls__head">
       <div>
         <h3>Server software</h3>
-        <p><strong>{detail.software}</strong> · Minecraft {detail.minecraftVersion}{detail.build ? ` · build ${detail.build}` : ''} · Java {detail.javaVersion}</p>
+        <p><strong>{detail.software}</strong> · Minecraft {detail.minecraftVersion}{detail.build ? ` · build ${detail.build}` : ''} · {software === 'pumpkin' ? 'Native Rust' : `Java ${detail.javaVersion}`}</p>
       </div>
       <button class="button button--quiet" type="button" onClick={onBackups}><Icon name="backup" size={14} />Backups</button>
     </header>
@@ -98,11 +99,11 @@ export function ServerRuntimeControls({ detail, csrfToken, canManage, onComplete
     {mode === 'version' && (
       <label class="runtime-controls__version">
         <span>{software === 'pumpkin' ? 'Pumpkin release' : 'Minecraft version'}</span>
-        <select disabled={active || versions === null} value={selected} onChange={(event) => { setSelected(event.currentTarget.value); setConfirmed(false); }}>
-          {versions === null && <option value="">Loading versions…</option>}
-          {versions !== null && <option value="">Choose a version</option>}
-          {(versions ?? []).map((version) => <option key={version} value={version} disabled={version === detail.minecraftVersion}>{version}{version === detail.minecraftVersion ? ' (installed)' : ''}</option>)}
+        <select disabled={active || !catalog?.versions.length} value={selected} onChange={(event) => { setSelected(event.currentTarget.value); setConfirmed(false); }}>
+          <option value="">{catalog === null ? (busy ? 'Loading versions…' : 'Versions unavailable') : catalog.versions.length ? 'Choose a version' : 'No newer releases available'}</option>
+          {catalog?.versions.map((version) => <option key={version} value={version}>{versionChoice(catalog, version)}</option>)}
         </select>
+        {previewWarning(catalog, selected) && <small>{previewWarning(catalog, selected)}</small>}
       </label>
     )}
     <div class="runtime-controls__safety">

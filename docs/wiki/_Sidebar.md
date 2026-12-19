@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/Riqqqque/Helix/main/docs/assets/helix-mark.png" width="52" height="52" alt="Helix">
 </p>
 
-**[Helix](https://github.com/Riqqqque/Helix/wiki)** · 1.17.0 source
+**[Helix](https://github.com/Riqqqque/Helix/wiki)** · 1.18.0 source
 
 **First steps**
 
@@ -13,6 +13,7 @@
 **Dashboard and host**
 
 - [Dashboard and Home](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home)
+- [Health and Activity](https://github.com/Riqqqque/Helix/wiki/Health)
 - [Storage and Files](https://github.com/Riqqqque/Helix/wiki/Storage-and-Files)
 - [Network, Host, and Updates](https://github.com/Riqqqque/Helix/wiki/Network-Host-and-Updates)
 - [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal)
@@ -20,7 +21,9 @@
 **Manage servers**
 
 - [Servers and Marketplace](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace)
+- [Recovery](https://github.com/Riqqqque/Helix/wiki/Recovery)
 - [Backups](https://github.com/Riqqqque/Helix/wiki/Backups)
+- [Minecraft Crash Doctor](https://github.com/Riqqqque/Helix/wiki/Crash-Doctor)
 - [Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-File-Changes)
 - [Copy a server into Helix](https://github.com/Riqqqque/Helix/wiki/Server-Migration)
 - [Copy between servers](https://github.com/Riqqqque/Helix/wiki/Copying-Between-Servers)

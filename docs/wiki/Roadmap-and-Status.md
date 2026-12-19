@@ -23,6 +23,15 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
+## Changes in the 1.18.0 source
+
+- Open Recovery to review Home history, export an encrypted copy or verify a
+  game backup while the server runs.
+- Use Crash Doctor to inspect Minecraft logs locally. Test a modpack update
+  or boot a temporary clone in isolation before changing your server.
+- Review recent sign-ins, host trends and local alerts. Pause an upload and
+  resume it in the same tab.
+
 ## Changes in the 1.17.0 source
 
 The [latest published release](https://github.com/Riqqqque/Helix/releases/latest) determines what
@@ -85,7 +94,7 @@ Check the installed version before relying on these features.
 ### Upgrading from 1.13 or earlier
 
 - [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) adds the Calx server from
-  [calcitemc.com](https://calcitemc.com/), pinned to `nightly-2026-12-14`
+  [calcitemc.com](https://calcitemc.com/), pinned to `nightly-2026-12-17`
   for new Minecraft Java Edition 26.4 worlds and Modrinth data packs.
 - [Home](https://github.com/Riqqqque/Helix/wiki/Dashboard-and-Home#how-preferences-sync) separates conflicting edits
   when space permits and offers an export when sync stalls.
@@ -98,6 +107,7 @@ Check the installed version before relying on these features.
 
 | Release | Highlights |
 | --- | --- |
+| 1.18.0 | Recovery, Crash Doctor, isolated trials, activity and installer fixes |
 | 1.17.0 | Private HTTPS, Smart import, server creation and benchmark automation |
 | 1.16.2 | Accurate backup confirmations and readable progress counters |
 | 1.16.1 | Modpack update steps, backup progress and the time since Helix last replied |

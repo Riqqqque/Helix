@@ -23,7 +23,7 @@ fixed list of typed requests.
 [How Helix Works](https://github.com/Riqqqque/Helix/wiki/How-Helix-Works)
 
 **[Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite)** is a Minecraft Java Edition server written in Calx.
-Helix pins the December 14, 2026 nightly for new 26.4 worlds and supports
+Helix pins the December 17, 2026 nightly for new 26.4 worlds and supports
 compatible Modrinth data packs.
 
 **Capability** — A named permission such as `games.manage` or

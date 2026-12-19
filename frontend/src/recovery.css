@@ -1,0 +1,30 @@
+.recovery { display: grid; min-width: 0; gap: 18px; align-content: start; }
+.recovery-catalog, .recovery-help {
+  padding: clamp(14px, 2vw, 24px); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 14px; font-size: 13px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere;
+}
+.recovery-catalog { display: grid; gap: 14px; }
+.recovery-catalog header, .recovery-actions, .recovery-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.recovery-catalog header { justify-content: space-between; }
+.recovery-catalog h2 { font-size: 17px; margin: 0; }
+.recovery-catalog p { margin: 0; color: var(--muted); }
+.recovery-catalog a, .recovery-help a { color: var(--accent); font-weight: 650; }
+.recovery-help summary { cursor: pointer; font-weight: 650; }
+.recovery-stats { display: grid; grid-template-columns: 1.25fr 1fr 1fr; border-block: 1px solid var(--line); gap: 12px; padding: 16px 0; }
+.recovery-stats div { display: grid; color: var(--muted); }
+.recovery-stats strong { font-size: 23px; letter-spacing: -.03em; color: var(--text); }
+.recovery-filters button { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 8px; min-height: 36px; padding: 6px 11px; cursor: pointer; }
+.recovery-filters button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.recovery-filters small { margin-left: 5px; color: var(--muted); }
+.recovery-catalog article { border-top: 1px solid var(--line); padding-top: 13px; display: grid; align-items: center; gap: 16px; grid-template-columns: minmax(0,1.1fr) minmax(0,1fr) auto; }
+.recovery-check { padding-left: 12px; border-left: 3px solid var(--accent); }
+.recovery-check.is-error { border-color: var(--danger); }
+.recovery-catalog .is-error, .recovery-catalog [role=alert] { color: var(--danger); }
+@media(max-width: 850px) {
+  .recovery-catalog article { grid-template-columns: 1fr 1fr; gap: 9px; }
+  .recovery-actions { grid-column: 1/-1; }
+  .recovery-stats { grid-template-columns: 1fr; }
+  .recovery-stats div { display: flex; align-items: center; gap: 12px; }
+  .recovery-stats strong { font-size: 18px; white-space: nowrap; }
+}
+@media(max-width: 460px) { .recovery-catalog article { grid-template-columns: 1fr; } }

@@ -49,8 +49,8 @@ pub(super) fn release_versions(tag: &str) -> Result<(&str, &str), String> {
 
 fn asset_name() -> Result<&'static str, String> {
     match std::env::consts::ARCH {
-        "x86_64" => Ok("pumpkin-X64-Linux-musl"),
-        "aarch64" => Ok("pumpkin-ARM64-Linux-musl"),
+        "x86_64" => Ok("pumpkin-X64-Linux"),
+        "aarch64" => Ok("pumpkin-ARM64-Linux"),
         _ => Err("Pumpkin downloads support Linux x86-64 and ARM64 hosts".to_owned()),
     }
 }
@@ -65,10 +65,17 @@ fn release_artifact(release: &Value, asset_name: &str) -> Result<Artifact, Strin
         .as_str()
         .ok_or("Pumpkin release is missing its tag")?;
     let (java, _) = release_versions(tag)?;
-    let asset = release["assets"]
+    // Prefer the portable baseline. The separate x86-64-v3 asset needs AVX2.
+    let assets = release["assets"]
         .as_array()
-        .and_then(|assets| assets.iter().find(|a| a["name"] == asset_name))
+        .ok_or("Missing Pumpkin assets")?;
+    let legacy = format!("{asset_name}-musl");
+    let asset = assets
+        .iter()
+        .find(|a| a["name"] == asset_name)
+        .or_else(|| assets.iter().find(|a| a["name"] == legacy))
         .ok_or("This Pumpkin release has no binary for the host architecture")?;
+    let asset_name = asset["name"].as_str().ok_or("Missing Pumpkin asset name")?;
     let digest = asset["digest"]
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
@@ -104,6 +111,18 @@ fn release_artifact(release: &Value, asset_name: &str) -> Result<Artifact, Strin
         }),
         install_server: false,
     })
+}
+
+// 0.2.2 and newer Linux assets link against glibc (including GLIBC_2.38).
+// Keep the earlier musl binaries on their original Alpine runtime.
+fn runtime_for_asset(url: &str) -> Result<(&'static str, &'static str), String> {
+    match url.rsplit('/').next() {
+        Some("pumpkin-X64-Linux" | "pumpkin-ARM64-Linux") => Ok(("ubuntu:24.04", "ubuntu@sha256:")),
+        Some("pumpkin-X64-Linux-musl" | "pumpkin-ARM64-Linux-musl") => {
+            Ok(("alpine:3.24", "alpine@sha256:"))
+        }
+        _ => Err("Unknown Pumpkin Linux binary.".into()),
+    }
 }
 
 impl NativeManager {
@@ -236,8 +255,8 @@ impl NativeManager {
         result
     }
 
-    pub(super) fn pumpkin_runtime(&self) -> Result<String, String> {
-        let tag = "alpine:3.24";
+    pub(super) fn pumpkin_runtime(&self, url: &str) -> Result<String, String> {
+        let (tag, prefix) = runtime_for_asset(url)?;
         self.docker(["pull", tag], 600)?;
         let digest = self.docker(
             [
@@ -250,10 +269,11 @@ impl NativeManager {
             30,
         )?;
         let digest = digest.trim();
-        if !digest.starts_with("alpine@sha256:")
-            || !valid_hex(digest.trim_start_matches("alpine@sha256:"), 64)
+        if !digest
+            .strip_prefix(prefix)
+            .is_some_and(|hash| valid_hex(hash, 64))
         {
-            return Err("Docker did not return a pinned Alpine runtime".to_owned());
+            return Err("Docker did not return a pinned Pumpkin runtime".to_owned());
         }
         Ok(digest.to_owned())
     }
@@ -513,18 +533,36 @@ mod tests {
         }
     }
     #[test]
+    fn current_assets_use_glibc_and_retain_both_client_versions() {
+        let release = json!({"draft":false,"prerelease":false,"tag_name":"0.3.0+26.4-26.70","assets":[{
+            "name":"pumpkin-X64-Linux","size":226286752,"digest":format!("sha256:{}", "b".repeat(64)),
+            "browser_download_url":"https://github.com/Pumpkin-MC/Pumpkin/releases/download/0.3.0%2B26.4-26.70/pumpkin-X64-Linux"}]});
+        let a = release_artifact(&release, "pumpkin-X64-Linux").unwrap();
+        assert_eq!(release_versions(&a.build).unwrap(), ("26.4", "26.70"));
+        assert_eq!(runtime_for_asset(&a.url).unwrap().0, "ubuntu:24.04");
+        assert_eq!(
+            runtime_for_asset("pumpkin-ARM64-Linux").unwrap().0,
+            "ubuntu:24.04"
+        );
+        assert_eq!(
+            runtime_for_asset("pumpkin-ARM64-Linux-musl").unwrap().0,
+            "alpine:3.24"
+        );
+        assert!(runtime_for_asset("pumpkin-X64-v3-Linux").is_err());
+    }
+    #[test]
     fn release_assets_require_exact_source_architecture_and_digest() {
         let mut release = json!({"draft":false,"prerelease":false,"tag_name":"0.1.0-dev+26.2-26.45","assets":[{
             "name":"pumpkin-X64-Linux-musl","size":127785312,"digest":format!("sha256:{}", "a".repeat(64)),
             "browser_download_url":"https://github.com/Pumpkin-MC/Pumpkin/releases/download/0.1.0-dev%2B26.2-26.45/pumpkin-X64-Linux-musl"}]});
         assert_eq!(
-            release_artifact(&release, "pumpkin-X64-Linux-musl")
+            release_artifact(&release, "pumpkin-X64-Linux")
                 .unwrap()
                 .java_version,
             0
         );
         assert!(release_artifact(&release, "pumpkin-ARM64-Linux-musl").is_err());
         release["assets"][0]["digest"] = Value::Null;
-        assert!(release_artifact(&release, "pumpkin-X64-Linux-musl").is_err());
+        assert!(release_artifact(&release, "pumpkin-X64-Linux").is_err());
     }
 }

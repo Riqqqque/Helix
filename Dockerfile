@@ -99,7 +99,10 @@ RUN apk add --no-cache --upgrade \
     sed -i 's/^worker_processes  *auto;/worker_processes 1;/' /etc/nginx/nginx.conf && \
     install -d -o 101 -g 101 -m 0755 /etc/nginx/templates
 RUN install -d -o 101 -g 101 -m 0700 /var/lib/helix-tls && touch /var/lib/helix-tls/.volume
-COPY --chmod=0555 deploy/nginx/15-helix-tls.envsh /docker-entrypoint.d/15-helix-tls.envsh
-COPY --chown=101:101 --chmod=0444 deploy/nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY deploy/nginx/15-helix-tls.envsh /docker-entrypoint.d/15-helix-tls.envsh
+COPY --chown=101:101 deploy/nginx/default.conf.template /etc/nginx/templates/default.conf.template
+# Apply modes after BuildKit restores any ACLs inherited by extracted sources.
+RUN chmod 0555 /docker-entrypoint.d/15-helix-tls.envsh && \
+    chmod 0444 /etc/nginx/templates/default.conf.template
 USER 101
 EXPOSE 3000

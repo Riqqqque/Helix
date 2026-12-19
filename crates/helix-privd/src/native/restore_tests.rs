@@ -75,6 +75,38 @@ impl Fixture {
 }
 
 #[test]
+fn archive_check_decodes_without_touching_current_files_or_pending_changes() {
+    for format in [BackupCompression::Gzip, BackupCompression::Zstd] {
+        let fixture = Fixture::new();
+        let mut manifest = fixture.manager.load_manifest(&fixture.id).unwrap();
+        manifest.backup_compression = format;
+        write_manifest(
+            &fixture.manager.manifest_path(&fixture.id).unwrap(),
+            &manifest,
+        )
+        .unwrap();
+        let archive = fixture.old_backup();
+        let id = backup_id_from_path(&archive);
+        let check = || fixture.manager.verify_backup(&fixture.id, &id, |_| {});
+        let result = check().unwrap();
+        assert_eq!(result["backup_id"], id);
+        assert!(result["decoded_bytes"].as_u64().unwrap() >= 5);
+        fixture.assert_current();
+        let checked_at = || {
+            fixture.manager.list_backups(&fixture.id).unwrap()["backups"][0]["checked_at_unix_ms"]
+                .clone()
+        };
+        assert_eq!(checked_at(), result["checked_at_unix_ms"]);
+        let mut bytes = fs::read(&archive).unwrap();
+        bytes.pop();
+        fs::write(&archive, bytes).unwrap();
+        assert!(checked_at().is_null());
+        assert!(check().is_err());
+        fixture.assert_current();
+    }
+}
+
+#[test]
 fn missing_and_corrupt_backups_preserve_the_world_and_staged_edits() {
     let fixture = Fixture::new();
     let manager = &fixture.manager;

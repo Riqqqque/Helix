@@ -136,12 +136,22 @@ async function abortUpload(
   });
 }
 
+export function temporaryUploadFailure(error: unknown): boolean {
+  return error instanceof ApiError && (
+    error.status === 408 || error.status === 502 || error.status === 503 || error.status === 504 ||
+    (error.status === null && (error.message.startsWith('Could not reach ') || error.message.endsWith(' timed out.')))
+  );
+}
+
 export async function uploadHostFile(input: {
   file: File;
   purpose: FileUploadPurpose;
   csrfToken: string;
   parent?: string;
   onProgress?: (percent: number) => void;
+  /** Ordinary uploads can wait at an acknowledged offset or retry that exact chunk. */
+  checkpoint?: (offset: number, failedAttempts: number) => Promise<void>;
+  onFinish?: () => void;
   signal?: AbortSignal;
 }): Promise<{ path: string }> {
   const name = uploadBaseName(input.file.name);
@@ -191,25 +201,32 @@ export async function uploadHostFile(input: {
       const end = Math.min(offset + chunkSize, input.file.size);
       const bytes = new Uint8Array(await input.file.slice(offset, end).arrayBuffer());
       input.signal?.throwIfAborted();
-      const ack = await requestJson('/api/v1/files/upload/chunk', value => expectRecord(value, 'upload progress'), {
-        method: 'POST',
-        body: {
-          upload_id: started.uploadId,
-          purpose: input.purpose,
-          offset,
-          data_base64: bytesToBase64(bytes),
-        },
-        csrfToken: input.csrfToken,
-        timeoutMs: 45_000,
-        signal: input.signal,
-      });
-      if (ack.upload_id !== started.uploadId || ack.expected_size !== input.file.size || ack.bytes_written !== end) {
-        throw new Error('The host could not confirm the uploaded bytes. Please retry the upload.');
+      const body = { upload_id: started.uploadId, purpose: input.purpose, offset, data_base64: bytesToBase64(bytes) };
+      for (let failed = 0; ; failed++) {
+        await input.checkpoint?.(offset, failed);
+        input.signal?.throwIfAborted();
+        try {
+          const ack = await requestJson('/api/v1/files/upload/chunk', value => expectRecord(value, 'upload progress'), {
+            method: 'POST',
+            body,
+            csrfToken: input.csrfToken,
+            timeoutMs: 45_000,
+            signal: input.signal,
+          });
+          if (ack.upload_id !== started.uploadId || ack.expected_size !== input.file.size || ack.bytes_written !== end) {
+            throw new Error('The host could not confirm the uploaded bytes. Please retry the upload.');
+          }
+          break;
+        } catch (error) {
+          if (!input.checkpoint || input.purpose !== 'storage' || !temporaryUploadFailure(error)) throw error;
+        }
       }
       offset = end;
       input.onProgress?.(Math.round((offset / input.file.size) * 100));
     }
+    await input.checkpoint?.(offset, 0);
     input.signal?.throwIfAborted();
+    input.onFinish?.();
     return await requestJson('/api/v1/files/upload/finish', parseUploadedPath, {
       method: 'POST',
       body: { upload_id: started.uploadId, purpose: input.purpose },

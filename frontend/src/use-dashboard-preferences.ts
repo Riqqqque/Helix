@@ -45,6 +45,8 @@ type PreferenceKey = keyof DashboardPreferences;
 
 interface DashboardPreferenceState extends DashboardPreferences {
   syncStatus: PreferenceSyncStatus;
+  revision: number | null;
+  restoreHomes: (revision: number, homes: HomeTemplate[]) => Promise<void>;
   setNavigationOrder: (value: PrimaryDashboardSectionId[]) => void;
   setMetricsRefreshMs: (value: RefreshIntervalMs) => void;
   setHomeWidgets: (value: HomeWidget[]) => void;
@@ -383,6 +385,52 @@ export function useDashboardPreferences(
     };
   }, [commitLocal, csrfToken, loadAttempt, onSessionExpired]);
 
+  // A restore is a one-shot compare-and-swap. It must never enter the normal
+  // draft retry loop, where a rebase could apply it to an unreviewed revision.
+  const restoreHomes = useCallback(async (revision: number, homes: HomeTemplate[]): Promise<void> => {
+    if (!mountedRef.current || revision !== revisionRef.current || dirtyRef.current.size
+      || !initializedRef.current || conflictRef.current || inFlightRef.current) {
+      throw new ApiError('Review the latest Home before restoring.', 409);
+    }
+    const before = stateRef.current;
+    const desired = normalizeDashboardPreferences({ ...before, homeTemplates: homes });
+    if (!sameValue(desired.homeTemplates, homes)
+      || new TextEncoder().encode(JSON.stringify(desired)).length > MAX_PREFERENCE_BYTES) {
+      throw new ApiError('This restore exceeds Home limits.', 422);
+    }
+    inFlightRef.current = true;
+    setSyncStatus('saving');
+    try {
+      const accepted = await putDashboardPreferences(revision, desired, csrfToken);
+      if (!mountedRef.current) return;
+      const merged = rebasePreferenceChanges(
+        accepted.preferences, stateRef.current, dirtyRef.current, before.homeTemplates,
+      );
+      if (!merged) {
+        revisionRef.current = null;
+        conflictRef.current = true;
+        setSyncStatus('conflict');
+        throw new ApiError('The restore was saved, but local edits need review.', 409, 'restore_conflict');
+      }
+      baseTemplatesRef.current = accepted.preferences.homeTemplates;
+      revisionRef.current = accepted.revision;
+      commitLocal(merged);
+      setSyncStatus(dirtyRef.current.size === 0 ? 'synced' : 'saving');
+      if (dirtyRef.current.size) setSyncTick((current) => current + 1);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'restore_conflict') throw error;
+      if (mountedRef.current) {
+        revisionRef.current = null;
+        setSyncStatus('loading');
+        if (error instanceof ApiError && error.status === 401) onSessionExpired();
+        else setLoadAttempt((attempt) => attempt + 1);
+      }
+      throw error;
+    } finally {
+      inFlightRef.current = false;
+    }
+  }, [commitLocal, csrfToken, onSessionExpired]);
+
   const flushPendingPreferences = useCallback(async (): Promise<void> => {
     if (!initializedRef.current || revisionRef.current === null || dirtyRef.current.size === 0) return;
     if (inFlightRef.current) {
@@ -460,6 +508,8 @@ export function useDashboardPreferences(
   return {
     ...preferences,
     syncStatus,
+    revision: revisionRef.current,
+    restoreHomes,
     setNavigationOrder: (value) => change('navigationOrder', value),
     setMetricsRefreshMs: (value) => change('metricsRefreshMs', value),
     setHomeWidgets: (value) => changeHome(

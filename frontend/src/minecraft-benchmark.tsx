@@ -4,6 +4,11 @@ import type { BrokerJob, NativeServerDetail } from './control-api';
 import { formatTimestamp } from './format';
 import { JobMeter } from './job-meter';
 import { useJobPolling } from './job-polling';
+import { serverTool } from './server-tool-route';
+import type { BenchmarkRun, BenchmarkSetup } from './benchmark-comparison';
+
+const Comparison = serverTool('benchmark comparison',
+  () => import('./benchmark-comparison').then(module => module.BenchmarkComparison));
 
 const context = 'Tick metrics';
 export function parseTickMetrics(value: unknown) {
@@ -62,7 +67,7 @@ export function BenchmarkExpiry({ expires }: { expires: number }) {
 }
 
 export function MinecraftBenchmark({ detail, csrfToken, canManage, onSessionExpired }: {
-  detail: Pick<NativeServerDetail, 'id' | 'loopbackOnly' | 'benchmarkExpiresAtUnixMs' | 'maxPlayers' | 'minecraftVersion' | 'status' | 'busyWith'>;
+  detail: Pick<NativeServerDetail, 'id' | 'loopbackOnly' | 'benchmarkExpiresAtUnixMs' | 'maxPlayers' | 'minecraftVersion' | 'status' | 'busyWith'> & BenchmarkSetup;
   csrfToken: string;
   canManage: boolean;
   onSessionExpired: () => void;
@@ -74,6 +79,8 @@ export function MinecraftBenchmark({ detail, csrfToken, canManage, onSessionExpi
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const [players, setPlayers] = useState(Math.min(4, detail.maxPlayers));
   const [seconds, setSeconds] = useState(60);
+  const [setup, setSetup] = useState<BenchmarkSetup | null>(null);
+  const [reference, setReference] = useState<{ run: BenchmarkRun; jobId: string | null } | null>(null);
   const expires = detail.benchmarkExpiresAtUnixMs;
   const root = '/api/v1/servers/' + encodeURIComponent(detail.id);
   const active = job?.status === 'queued' || job?.status === 'running';
@@ -103,6 +110,8 @@ export function MinecraftBenchmark({ detail, csrfToken, canManage, onSessionExpi
         const id = await requestJson(root + '/player-load', value => expectString(expectRecord(value, 'Load job'), 'job_id', 'Load job'),
           { method: 'POST', csrfToken, body: { players, duration_seconds: seconds }, timeoutMs: 20_000 });
         const now = Date.now();
+        const { software, minecraftVersion, javaVersion, cpuLimitMillis, memoryLimitMb } = detail;
+        setSetup({ software, minecraftVersion, javaVersion, cpuLimitMillis, memoryLimitMb });
         setCheckedAt(now);
         setJob({ id, kind: 'server_player_load', status: 'queued', stage: 'Queued', progressPercent: 0,
           createdAtUnixMs: now, updatedAtUnixMs: now, result: null, error: null });
@@ -138,6 +147,11 @@ export function MinecraftBenchmark({ detail, csrfToken, canManage, onSessionExpi
       <JobMeter key={job.id} job={job} label="Player load" checkedAt={checkedAt} paused={polling.paused} retrying={!!polling.error} /></>}
     {polling.paused && <button type="button" class="button button--quiet" onClick={polling.resume}>Resume status checks</button>}
     {job?.status === 'complete' && <LoadSummary result={job.result} />}
+    {canManage && setup && job?.status === 'complete' && (
+      <Comparison key={job.id} result={job.result} setup={setup}
+        reference={reference?.run ?? null} kept={reference?.jobId === job.id}
+        onReference={(run, keep) => setReference(run && { run, jobId: keep ? job.id : null })} />
+    )}
     {(error || polling.error || job?.error) && <small role="alert">{error ?? polling.error ?? job?.error}</small>}
   </section>;
 }

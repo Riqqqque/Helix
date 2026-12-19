@@ -26,7 +26,8 @@ describe('Minecraft benchmarks', () => {
     const expires = Date.now() + 600000;
     function panel(canManage: boolean, loopbackOnly: boolean, benchmarkExpiresAtUnixMs: number | null) {
       return render(<MinecraftBenchmark csrfToken="test" canManage={canManage} onSessionExpired={() => {}}
-        detail={{ id: 'example', loopbackOnly, benchmarkExpiresAtUnixMs, maxPlayers: 3, minecraftVersion: '1.21.1', status: 'online', busyWith: null }} />);
+        detail={{ id: 'example', loopbackOnly, benchmarkExpiresAtUnixMs, maxPlayers: 3, minecraftVersion: '1.21.1', status: 'online', busyWith: null,
+          software: 'Paper', javaVersion: 21, cpuLimitMillis: 1000, memoryLimitMb: 2048 }} />);
     }
     expect(panel(false, true, expires)).toContain('Sample now');
     expect(panel(false, true, expires)).not.toContain('Run player load');

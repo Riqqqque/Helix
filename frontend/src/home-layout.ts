@@ -14,6 +14,8 @@ export interface HomeWidget {
   icon: string;
   /** Cell position on the 12-column Home grid; missing means Helix places it. */
   layout?: HomeWidgetLayout;
+  folder?: string;
+  mobileOrder?: number;
 }
 
 export interface HomeWidgetLayout { x: number; y: number; w: number; h: number }
@@ -173,6 +175,11 @@ export function normalizeShortcutUrl(value: unknown): string {
   }
 }
 
+export function validShortcutFolder(path: string): boolean {
+  return Array.from(path).length <= 96 && path.split('/').length <= 4
+    && path.split('/').every((part) => part.length > 0 && part === part.trim() && !/\p{Cc}/u.test(part));
+}
+
 export function collectHomeWidgets(value: unknown): HomeWidget[] {
   if (!Array.isArray(value)) return [];
   const ids = new Set<string>();
@@ -213,6 +220,10 @@ export function collectHomeWidgets(value: unknown): HomeWidget[] {
       color: normalizeWidgetColor(record.color),
       icon: kind === 'shortcut' ? normalizeShortcutUrl(record.icon) : '',
       ...(parseWidgetLayout(record.layout) === undefined ? {} : { layout: parseWidgetLayout(record.layout)! }),
+      ...(kind === 'shortcut' && typeof record.folder === 'string' && validShortcutFolder(record.folder)
+        ? { folder: record.folder } : {}),
+      ...(typeof record.mobileOrder === 'number' && Number.isInteger(record.mobileOrder)
+        && record.mobileOrder >= 0 && record.mobileOrder < MAX_WIDGETS_PER_HOME ? { mobileOrder: record.mobileOrder } : {}),
     });
   }
 

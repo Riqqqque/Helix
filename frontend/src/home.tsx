@@ -30,6 +30,7 @@ import {
   MAX_WIDGETS_PER_HOME,
   newHomarrShortcuts,
   normalizeShortcutUrl,
+  validShortcutFolder,
   parseGlobeWidgetConfiguration,
   parseNoteWidgetConfiguration,
   parseWeatherWidgetConfiguration,
@@ -59,6 +60,7 @@ import {
   type GridItem,
   type GridRect,
 } from './home-grid';
+import { discoverServices, serviceApp, ServiceMark, ServicePicker, useServiceContainers, type LocalService } from './home-services';
 import { DockerInventoryPanel } from './docker-panel';
 import { getHomarrCatalog, type HomarrWidgetCandidate } from './docker-api';
 import { shortcutIconUrl, shortcutLetter } from './shortcut-icons';
@@ -70,6 +72,12 @@ import { StrandFrame } from './strand-frame';
 import { listStrands, type StrandSummary } from './strands-api';
 import { getGlobeSnapshot, type GlobeSnapshot } from './globe-api';
 import { ApiError } from './api';
+import { HomeReminders, NewReminder, NotePreview } from './home-notes';
+import {
+  applyMobileOrder, FolderInput, FolderSetting, inShortcutFolder, listeningLocally, MobileOrder,
+  mobileWidgets, shortcutFolders,
+} from './home-organize';
+import './home-tools.css';
 
 interface HomeLiveData {
   overview: SystemOverview | null;
@@ -78,6 +86,7 @@ interface HomeLiveData {
 }
 
 interface HomeReadings extends HomeLiveData {
+  services: LocalService[];
   serverNotice: string | null;
   hostNotice: string | null;
   inventoryNotice: string | null;
@@ -131,6 +140,12 @@ function ShortcutMark({ name, url, icon, size = 22 }: { name: string; url: strin
     return <img class="home-shortcut-icon" loading="lazy" decoding="async" referrerPolicy="no-referrer" src={resolved} alt="" width={size} height={size} onError={() => setFailed(true)} />;
   }
   return <span class="home-shortcut-badge" aria-hidden="true">{shortcutLetter(name)}</span>;
+}
+
+function ShortcutHeaderMark({ widget }: { widget: HomeWidget }) {
+  const app = serviceApp(widget);
+  if (app && !widget.icon) return <ServiceMark app={app} />;
+  return <ShortcutMark name={widget.title} url={widget.url} icon={widget.icon} size={16} />;
 }
 
 function makeWidget(kind: HomeWidgetKind): HomeWidget {
@@ -470,6 +485,8 @@ function NoteWidget({ widget, editing, onChange }: {
     save({ ...configuration, activePageId: pages[0]!.id, pages });
   };
   const canEditContent = editing || configuration.editableOutsideLayout;
+  const [reading, setReading] = useState(false);
+  const [reminder, setReminder] = useState(false);
   const otherContentCharacters = configuration.pages
     .filter((page) => page.id !== activePage.id)
     .reduce((total, page) => total + Array.from(page.content).length, 0);
@@ -488,7 +505,22 @@ function NoteWidget({ widget, editing, onChange }: {
         </button>
       </div>}
       {error !== null && <small role="alert">{error}</small>}
-      {canEditContent
+      {canEditContent && <div class="home-note-actions">
+        <button type="button" aria-pressed={reading} onClick={() => setReading(!reading)}>{reading ? 'Write' : 'Preview'}</button>
+        <button type="button" aria-pressed={reminder} onClick={() => setReminder(!reminder)}>Reminder</button>
+        {!reading && <small title="Headings, bold, italics, code and task lists"># Heading · **bold** · - [ ] Task</small>}
+      </div>}
+      {canEditContent && reminder && <NewReminder key={activePage.id} close={() => setReminder(false)} add={(line) => {
+        const content = activePage.content + (activePage.content ? '\n' : '') + line;
+        if (Array.from(content).length > activePageLimit) {
+          setError('There is no space for this reminder. Try a shorter note.');
+          return false;
+        }
+        if (!updatePage({ content })) return false;
+        setReading(true);
+        return true;
+      }} />}
+      {canEditContent && !reading
         ? <textarea class="home-note-editor" aria-label={activePage.title} value={activePage.content} placeholder="Write a note…" onInput={(event) => {
           const content = event.currentTarget.value;
           if (content.length > activePageLimit && (content.length > activePageLimit * 2 || Array.from(content).length > activePageLimit)) {
@@ -496,7 +528,9 @@ function NoteWidget({ widget, editing, onChange }: {
             event.currentTarget.value = activePage.content;
           } else if (!updatePage({ content })) event.currentTarget.value = activePage.content;
         }} />
-        : <p class={`home-note${activePage.content.trim().length === 0 ? ' is-empty' : ''}`}>{activePage.content.trim() || 'No note yet. Open widget settings to allow quick editing.'}</p>}
+        : activePage.content.trim()
+          ? <NotePreview content={activePage.content} editable={canEditContent} change={(content) => updatePage({ content })} />
+          : <p class="home-note is-empty">{canEditContent ? 'Choose Write to add text.' : 'No note yet. Open widget settings to allow quick editing.'}</p>}
     </div>
   );
 }
@@ -650,24 +684,35 @@ function WidgetBody({ widget, editing, onChange, data, csrfToken, canManageDocke
   if (href.length === 0) {
     return <div class="home-widget__empty">Turn on edit mode to add this shortcut’s address.</div>;
   }
-  const hostname = new URL(href).hostname;
+  const service = new URL(href);
+  const hostname = service.hostname;
+  const listening = !data.inventoryNotice && listeningLocally(service, data.inventory);
+  const app = serviceApp(widget);
+  const observed = app && data.services.find((item) => item.url === service.href && item.app === app);
+  const status = !app ? null : listening ? 'Listening' : observed?.container ? 'Published' : 'Unknown';
   return (
-    <a class="home-shortcut" href={href} target="_blank" rel="noopener noreferrer" title={hostname} aria-label={`${widget.title} (${hostname})`}>
-      <ShortcutMark name={widget.title} url={href} icon={widget.icon} size={64} />
-      <span class="prism-shortcut-title"><strong>{widget.title}</strong></span>
+    <a class="home-shortcut" href={href} target="_blank" rel="noopener noreferrer"
+      title={app ? `${hostname} · ${observed?.container ?? app.title} · Host inventory only. App response has not been checked.` : hostname}
+      aria-label={`${widget.title} (${hostname})${status ? ' · ' + status : ''}`}>
+      {app && !widget.icon ? <ServiceMark app={app} /> : <ShortcutMark name={widget.title} url={href} icon={widget.icon} size={64} />}
+      <span class="prism-shortcut-title"><strong>{widget.title}</strong>
+        {status && <small class="home-service-status">{status}</small>}
+      </span>
+      {!app && listening && <i class="home-listener" aria-label="TCP listener detected" title="The host has a matching TCP listener. Application response has not been checked." />}
       <Icon name="external" size={15} />
     </a>
   );
 }
 
-type ShortcutDetails = Pick<HomeWidget, 'title' | 'url' | 'icon'>;
+type ShortcutDetails = Pick<HomeWidget, 'title' | 'url' | 'icon' | 'folder'> & { content?: string };
 
 function ShortcutEditor({ widget, onChange }: { widget: HomeWidget; onChange: (patch: Partial<HomeWidget>) => void }) {
   return (
     <div class="home-shortcut-editor">
       <label><span>Web address</span><input value={widget.url} maxLength={2_048} placeholder="https://example.com" inputMode="url" onInput={(event) => {
         const url = event.currentTarget.value;
-        onChange({ url, icon: shortcutIconUrl({ name: widget.title, url, icon: widget.icon }) ?? '' });
+        onChange({ url, icon: shortcutIconUrl({ name: widget.title, url, icon: widget.icon }) ?? '',
+          ...(serviceApp(widget) ? { content: '' } : {}) });
       }} /></label>
       {widget.url.trim().length > 0 && !normalizeShortcutUrl(widget.url) && <small role="alert">Use a complete http:// or https:// address.</small>}
     </div>
@@ -677,18 +722,20 @@ function ShortcutEditor({ widget, onChange }: { widget: HomeWidget; onChange: (p
 function AddShortcutDialog({ onAdd, onClose }: { onAdd: (shortcut: ShortcutDetails) => void; onClose: () => void }) {
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
+  const [folder, setFolder] = useState('');
   const url = normalizeShortcutUrl(address);
-  const valid = url.length > 0 && url.length <= 2_048;
+  const valid = url.length > 0 && url.length <= 2_048 && (!folder || validShortcutFolder(folder));
   const title = name.trim();
   return (
     <Dialog title="Add shortcut" onClose={onClose}>
       <form class="dialog-form" onSubmit={(event) => {
         event.preventDefault();
-        if (valid && title) onAdd({ title, url, icon: shortcutIconUrl({ name: title, url, icon: null }) ?? '' });
+        if (valid && title) onAdd({ title, url, ...(folder ? { folder } : {}), icon: shortcutIconUrl({ name: title, url, icon: null }) ?? '' });
       }}>
         <label><span>Name</span><input required maxLength={80} value={name} onInput={(event) => setName(event.currentTarget.value)} /></label>
         <label><span>Web address</span><input required maxLength={2_048} value={address} type="url" placeholder="https://example.com" onInput={(event) => setAddress(event.currentTarget.value)} /></label>
-        {address.trim() && !valid && <small role="alert">{url.length > 2_048 ? 'The encoded address exceeds 2,048 characters.' : 'Use a complete http:// or https:// address.'}</small>}
+        <FolderInput path={folder} setPath={setFolder} />
+        {address.trim() && (!url || url.length > 2_048) && <small role="alert">{url.length > 2_048 ? 'The encoded address exceeds 2,048 characters.' : 'Use a complete http:// or https:// address.'}</small>}
         <div class="dialog-actions">
           <button class="button button--quiet" type="button" onClick={onClose}>Cancel</button>
           <button class="button button--primary" type="submit" disabled={!valid || !title}>Add shortcut</button>
@@ -740,7 +787,10 @@ export function WidgetSettings({ widget, rect, otherHomes, onChange, onResize, o
           </label>
         )}
       </div>
-      {widget.kind === 'shortcut' && <ShortcutEditor widget={widget} onChange={onChange} />}
+      {widget.kind === 'shortcut' && <>
+        <ShortcutEditor widget={widget} onChange={onChange} />
+        <FolderSetting key={widget.id} widget={widget} change={(folder) => onChange({ folder })} />
+      </>}
       {note !== null && <label class="home-widget-toggle"><input class="toggle-input" type="checkbox" checked={note.editableOutsideLayout} onChange={(event) => {
         const content = serializeNoteWidgetConfiguration({ ...note, editableOutsideLayout: event.currentTarget.checked });
         setNoteError(content === null);
@@ -868,19 +918,30 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
     const hidden = new Set([...readHiddenImportedServers(), ...readForgottenImportedServers()]);
     return servers.filter((server) => !hidden.has(server.id));
   }, [servers, serversEnabled]);
+  const [servicesOpen, setServicesOpen] = useState(false);
+  const activeTemplate = templates.find((template) => template.id === activeHomeId) ?? templates[0]!;
+  const widgets = activeTemplate.widgets;
+  const showServices = servicesOpen || widgets.some((item) => !!serviceApp(item));
+  const docker = useServiceContainers(showServices, inventory?.collectedAtUnixMs ?? 0, csrfToken, onSessionExpired);
+  const inventoryNotice = readingNotice('Inventory', inventoryPhase);
+  const services = useMemo(() => showServices && !inventoryNotice
+    ? discoverServices(inventory, docker?.items ?? []) : [], [inventory, inventoryNotice, docker, showServices]);
   const readings: HomeReadings = {
+    services,
     overview,
     inventory,
     servers: visibleServers,
     serverNotice: serversEnabled ? readingNotice('Server status', serversPhase) : null,
     hostNotice: readingNotice('Host metrics', overviewPhase),
-    inventoryNotice: readingNotice('Inventory', inventoryPhase),
+    inventoryNotice,
   };
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [settingsWidgetId, setSettingsWidgetId] = useState<string | null>(null);
   const [addingShortcut, setAddingShortcut] = useState(false);
+  const [folder, setFolder] = useState('');
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [expandedNoteId, setExpandedNoteId] = useState<string | null>(null);
   const gridRef = useRef<HTMLElement | null>(null);
   const [gridWidth, setGridWidth] = useState(0);
@@ -911,13 +972,14 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
   const pasteRequest = useRef(0);
   const copyFlash = useCopyFlash();
   const [copiedSource, setCopiedSource] = useState<string | null>(null);
-  const activeTemplate = templates.find((template) => template.id === activeHomeId) ?? templates[0]!;
   const isCurrent = useCurrentHome(templates, activeHomeId);
-  const widgets = activeTemplate.widgets;
   const expandedNote = expandedNoteId === null ? undefined : widgets.find((widget) => widget.id === expandedNoteId && widget.kind === 'note');
   useLayoutEffect(() => {
     setExpandedNoteId(null);
     setAddingShortcut(false);
+    setServicesOpen(false);
+    setFolder('');
+    setMobileOpen(false);
     setLayoutNotice(null);
     setSettingsWidgetId(null);
     setSelectedWidgetId(null);
@@ -934,7 +996,12 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
   };
 
   const updateWidget = (id: string, patch: Partial<HomeWidget>): void => {
-    changeWidgets((current) => current.map((widget) => widget.id === id ? { ...widget, ...patch } : widget));
+    changeWidgets((current) => current.map((widget) => {
+      if (widget.id !== id) return widget;
+      const result = { ...widget, ...patch };
+      if (result.folder === '') delete result.folder;
+      return result;
+    }));
   };
   const removeWidget = (widget: HomeWidget): void => {
     if (widget.kind === 'note' && !window.confirm(`Delete “${widget.title}” and all its note pages from this Home?`)) return;
@@ -956,18 +1023,23 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
     if (!canAddWidget()) return;
     changeWidgets((current) => [...current, { ...makeWidget(kind), ...shortcut }]);
     setLayoutNotice(null);
+    setFolder('');
     setAdding(false);
   };
-  const layout = useMemo(() => resolveLayout(widgets), [widgets]);
+  const folders = useMemo(() => shortcutFolders(widgets), [widgets]);
+  const filter = editing || !folders.includes(folder) ? '' : folder;
+  const visibleWidgets = useMemo(() => filter ? widgets.filter((item) => inShortcutFolder(item, filter)) : widgets, [filter, widgets]);
+  const layout = useMemo(() => resolveLayout(visibleWidgets), [visibleWidgets]);
   const items = preview ?? layout;
   const positions = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const rectFor = (id: string): GridItem | undefined => positions.get(id);
-  const orderedWidgets = useMemo(() => [...widgets].sort((a, b) => {
+  const desktopOrder = useMemo(() => [...visibleWidgets].sort((a, b) => {
     const ra = positions.get(a.id);
     const rb = positions.get(b.id);
     return ra === undefined || rb === undefined ? 0 : ra.y - rb.y || ra.x - rb.x;
-  }), [widgets, positions]);
+  }), [visibleWidgets, positions]);
   const stacked = gridWidth > 0 && gridWidth < 720;
+  const orderedWidgets = useMemo(() => stacked ? mobileWidgets(desktopOrder) : desktopOrder, [stacked, desktopOrder]);
   const commitLayout = (next: GridItem[]): void => {
     changeWidgets((current) => applyLayout(current, next));
   };
@@ -1232,6 +1304,7 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
           </div>
         </div>
         <div class="page-head-actions home-page-actions">
+          {editing && widgets.length > 1 && <button class="button button--quiet" type="button" onClick={() => setMobileOpen(true)}>Mobile order</button>}
           {editing && <button class="button button--quiet" type="button" onClick={() => setAdding((value) => !value)}><Icon name="plus" size={15} />Add widget</button>}
           {editing && <button class="button button--quiet" type="button" disabled={homarrLoading} onClick={() => void loadHomarr()}>{homarrLoading ? 'Reading Homarr…' : 'Import from Homarr'}</button>}
           {editing && <button class={`button button--quiet${copyFlash.flash === 'copied' && copiedSource === 'all' ? ' is-copied' : ''}${copyFlash.flash === 'failed' && copiedSource === 'all' ? ' is-failed' : ''}`} type="button" disabled={widgets.length === 0} onClick={() => copyWidgets(widgets, 'all')}>{copyFlash.flash === 'copied' && copiedSource === 'all' ? <Icon name="check" size={15} /> : <CopyGlyph size={15} />}{copyFlashLabel(copiedSource === 'all' ? copyFlash.flash : 'idle', 'Copy all')}</button>}
@@ -1261,7 +1334,8 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
           <button class={`button${homeFocus ? ' button--primary' : ' button--quiet'}`} type="button" aria-pressed={homeFocus} onClick={onHomeFocusToggle}><Icon name="expand" size={15} />{homeFocus ? 'Exit full screen' : 'Full screen'}</button>
           <button class={`button${templatesOpen ? ' button--primary' : ' button--quiet'}`} type="button" aria-pressed={templatesOpen} onClick={() => setTemplatesOpen((value) => !value)}><Icon name="home" size={15} />Homes</button>
           <button class={`button${editing ? ' button--primary' : ''}`} type="button" aria-pressed={editing} onClick={() => {
-            if (!editing && widgets.some((widget) => widget.layout === undefined)) commitLayout(layout);
+            if (!editing && widgets.some((widget) => widget.layout === undefined)) commitLayout(resolveLayout(widgets));
+            setFolder('');
             pasteRequest.current++;
             setLayoutNotice(null);
             setEditing((value) => !value);
@@ -1315,6 +1389,7 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
       {editing && adding && (
         <section class="home-widget-catalog" aria-label="Add a widget">
           <div><strong>Add a widget</strong><span>Every widget can be moved and resized after it is added.</span></div>
+          <button type="button" onClick={() => setServicesOpen(true)}><Icon name="host" /><span><strong>Local services</strong><small>Find Plex, Immich, Seerr and more</small></span></button>
           {(['clock', 'host', 'graphs', 'servers', 'storage', 'docker', 'weather', 'note', 'shortcut', 'strand', 'globe'] as const).map((kind) => <button type="button" key={kind} onClick={() => addWidget(kind)}><Icon name={widgetIcons[kind]} /><span><strong>{kind === 'host' ? 'Host pulse' : kind === 'graphs' ? 'Live graphs' : kind === 'docker' ? 'Docker' : kind === 'strand' ? 'Strand' : kind === 'globe' ? 'Globe' : kind[0]?.toUpperCase() + kind.slice(1)}</strong><small>{kind === 'shortcut' ? 'Open a website' : kind === 'note' ? 'Keep synced notes' : kind === 'weather' ? 'Five-day forecast' : kind === 'graphs' ? 'CPU, memory, and load' : kind === 'docker' ? 'All containers on this host' : kind === 'strand' ? 'An installed Strand page' : kind === 'globe' ? 'World map of this host and connections' : 'Live dashboard data'}</small></span></button>)}
         </section>
       )}
@@ -1343,6 +1418,25 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
           </div>
         </>
       )}
+      {mobileOpen && <MobileOrder desktop={desktopOrder} close={() => setMobileOpen(false)} save={(ids) => {
+        changeWidgets((current) => applyMobileOrder(current, ids));
+        setMobileOpen(false);
+      }} />}
+      {!editing && folders.length > 0 && <label class="home-folder-filter">Shortcut folder
+        <select value={filter} onChange={(event) => setFolder(event.currentTarget.value)}>
+          <option value="">All widgets</option>
+          {folders.map((path) => <option value={path} key={path}>{path.split('/').join(' / ')}</option>)}
+        </select>
+      </label>}
+      {!editing && <HomeReminders widgets={widgets} open={(widget, pageId) => {
+        const note = parseNoteWidgetConfiguration(widget.content);
+        if (pageId !== note.activePageId) {
+          const content = serializeNoteWidgetConfiguration({ ...note, activePageId: pageId });
+          if (content !== null) updateWidget(widget.id, { content });
+        }
+        setFolder('');
+        setExpandedNoteId(widget.id);
+      }} />}
       <section
         ref={gridRef}
         class={`home-grid${editing ? ' is-editing' : ''}${stacked ? ' is-stacked' : ''}${floating !== null ? ' is-arranging' : ''}`}
@@ -1384,7 +1478,7 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
                 if (target instanceof Element && target.closest('button, input, select, textarea, a')) return;
                 beginPointer(event, widget.id, 'move');
               }}>
-                <div>{widget.kind === 'shortcut' ? <ShortcutMark name={widget.title} url={widget.url} icon={widget.icon} size={16} /> : <Icon name={widgetIcons[widget.kind]} size={16} />}<h2 title={widget.title}>{widget.title}</h2></div>
+                <div>{widget.kind === 'shortcut' ? <ShortcutHeaderMark widget={widget} /> : <Icon name={widgetIcons[widget.kind]} size={16} />}<h2 title={widget.title}>{widget.title}</h2></div>
                 {!editing && serversEnabled && widget.kind === 'servers' && <a class="prism-home-action" href="#servers">View all <Icon name="chevron" size={14} /></a>}
                 {!editing && widget.kind === 'note' && <button class="prism-home-action" type="button" onClick={() => setExpandedNoteId(widget.id)} aria-label={`Expand ${widget.title}`}><Icon name="expand" size={15} /></button>}
                 {editing && <WidgetToolbar widget={widget} canDrag={!stacked} copied={copyFlash.flash === 'copied' && copiedSource === widget.id}
@@ -1402,6 +1496,14 @@ export function HomePage({ overview, inventory, servers, serversEnabled = true, 
         })}
         {widgets.length === 0 && <div class="home-grid-empty"><Icon name="overview" size={26} /><strong>This Home is empty</strong><span>{editing ? 'Choose Add widget to get started.' : 'Choose Customize to add widgets.'}</span></div>}
       </section>
+      {servicesOpen && <ServicePicker services={services} widgets={widgets}
+        note={inventoryNotice ?? (docker === null ? 'Reading Docker inventory…' : docker.problem)}
+        full={widgets.length >= MAX_WIDGETS_PER_HOME || remainingWidgetSlots(templates) <= 0}
+        close={() => setServicesOpen(false)} pin={(item) => {
+          if (!isCurrent() || !services.includes(item)) return;
+          addWidget('shortcut', { title: item.app.title, url: item.url, icon: '', content: 'local-service:' + item.app.id });
+          setServicesOpen(false);
+        }} />}
       {addingShortcut && <AddShortcutDialog onClose={() => setAddingShortcut(false)} onAdd={(shortcut) => {
         addWidget('shortcut', shortcut);
         setAddingShortcut(false);

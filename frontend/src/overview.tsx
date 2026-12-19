@@ -77,7 +77,8 @@ export function OverviewPage({ data, themeLabel, csrfToken, canManageDocker, onS
         detail={overview.data?.hostname
           ? `${overview.data.hostname} — host, storage, and game workloads in one place.`
           : 'The host, storage, and game workloads in one place.'}
-        actions={<button class={`button${graphs ? ' button--primary' : ' button--quiet'}`} type="button" aria-pressed={graphs} onClick={toggleGraphs}><Icon name="activity" size={15} />{graphs ? 'Hide graphs' : 'Show graphs'}</button>}
+        actions={<><a class="button button--quiet" href="#health">Health</a>
+          <button class={`button${graphs ? ' button--primary' : ' button--quiet'}`} type="button" aria-pressed={graphs} onClick={toggleGraphs}><Icon name="activity" size={15} />{graphs ? 'Hide graphs' : 'Show graphs'}</button></>}
       />
       <InlineError message={overview.error ?? inventory.error ?? servers.error ?? integration.error} />
       {visibleMounts.map((mount) => (

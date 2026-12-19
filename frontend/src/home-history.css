@@ -1,0 +1,118 @@
+.home-history {
+  container-type: inline-size;
+}
+.home-history__body,
+.home-history__confirm {
+  display: grid;
+  gap: 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.home-history__body {
+  padding: 16px 18px;
+}
+.home-history__body p,
+.home-history__confirm p {
+  margin: 0;
+  color: var(--muted);
+}
+.home-history__body [role="alert"],
+.home-history__confirm [role="alert"] {
+  color: var(--danger);
+}
+.home-history__pickers {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+}
+.home-history__pickers label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.home-history__pickers select {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  padding: 0 10px;
+  color: var(--text);
+  background: var(--surface-raised);
+  font-size: 13px;
+}
+.home-history__row,
+.home-history__confirm footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.home-history__file {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.home-history__confirm label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.home-history__confirm input {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  padding: 10px;
+}
+.home-history__confirm footer {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.home-history__row details {
+  min-width: 0;
+  flex: 1;
+}
+.home-history__row summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 6px 0;
+}
+.home-history__row summary::marker {
+  color: var(--accent);
+}
+.home-history__row summary span {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.home-history__row > button {
+  flex: none;
+}
+.home-history__preview {
+  display: grid;
+  gap: 10px;
+  max-height: 15rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  border-radius: 9px;
+  padding: 12px;
+  background: var(--surface-raised);
+}
+@container (max-width: 370px) {
+  .home-history__row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+}

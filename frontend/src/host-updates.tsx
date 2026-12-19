@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { ApiError, getHealth } from "./api";
 import { InlineError, ProgressBar } from "./dashboard-ui";
 import { formatBytes, formatTimestamp } from "./format";
+import { currentTransfer, useFileTransfer } from "./file-transfer-status";
+import { HelixPreflight, checkFinalizer, preflightBlocker, type HelixRelease } from "./helix-preflight";
 import { HostRebootButton } from "./host-reboot-button";
 import { Icon, type IconName } from "./icons";
 import { InfoTip } from "./info-tip";
@@ -551,7 +553,11 @@ export function HostUpdatesPanel({
   const [startingMutation, setStartingMutation] = useState(false);
   const [applyOpen, setApplyOpen] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
-  const [helixApplyOpen, setHelixApplyOpen] = useState(false);
+  const [release, setRelease] = useState<HelixRelease | null>(null);
+  const transfer = useFileTransfer(csrfToken);
+  const blocked = release && data
+    ? preflightBlocker(release, data.helixSelfUpdate, !!transfer?.running)
+    : null;
   const [helixError, setHelixError] = useState<string | null>(null);
   const [waitingForHelix, setWaitingForHelix] = useState(false);
   const [disruptionAcknowledged, setDisruptionAcknowledged] = useState(false);
@@ -608,10 +614,17 @@ export function HostUpdatesPanel({
 
   useEffect(() => {
     if (!waitingForHelix) return;
-    const started = Date.now();
     const controller = new AbortController();
     let sawDown = false;
+    let checking = false;
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      window.clearInterval(timer);
+      setError(`Helix did not confirm the new version within 12 minutes. ${checkFinalizer}`);
+    }, 12 * 60 * 1_000);
     const timer = window.setInterval(() => {
+      if (checking) return;
+      checking = true;
       void (async () => {
         const live = await helixLiveness(controller.signal);
         if (controller.signal.aborted) return;
@@ -630,15 +643,10 @@ export function HostUpdatesPanel({
         } catch {
           sawDown = true;
         }
-        if (Date.now() - started > 12 * 60 * 1_000) {
-          setError(
-            "Helix is taking longer than expected to come back. Refresh this page.",
-          );
-          window.clearInterval(timer);
-        }
-      })();
+      })().finally(() => { checking = false; });
     }, 1_000);
     return () => {
+      window.clearTimeout(timeout);
       window.clearInterval(timer);
       controller.abort();
     };
@@ -729,7 +737,8 @@ export function HostUpdatesPanel({
           if (isMissingJobError(requestError)) {
             forgetJob();
             setJobNote(
-              "Helix lost track of that update job — the service may have restarted while it ran. Check the package list to see what landed before trying again.",
+              active.kind === "helix_release_apply" ? checkFinalizer :
+                "Helix lost track of that update job — the service may have restarted while it ran. Check the package list to see what landed before trying again.",
             );
             return;
           }
@@ -737,7 +746,8 @@ export function HostUpdatesPanel({
           if (pollFailures.current >= MAX_JOB_POLL_FAILURES) {
             forgetJob();
             setJobNote(
-              "Helix could not reach the update job. Check the package list to see what landed before trying again.",
+              active.kind === "helix_release_apply" ? checkFinalizer :
+                "Helix could not reach the update job. Check the package list to see what landed before trying again.",
             );
           }
         });
@@ -880,7 +890,8 @@ export function HostUpdatesPanel({
   const startHelixApply = async (): Promise<void> => {
     if (
       data === null ||
-      data.helixSelfUpdate.latestTag === null ||
+      !release?.latestTag ||
+      preflightBlocker(release, data.helixSelfUpdate, !!currentTransfer(csrfToken)?.running) ||
       !helixDisruptionAcknowledged ||
       mutationBusy
     )
@@ -890,8 +901,8 @@ export function HostUpdatesPanel({
     setJobNote(null);
     try {
       const dispatched = await applyHelixUpdate(
-        data.helixSelfUpdate.latestTag,
-        data.helixSelfUpdate.requiredConfirmation,
+        release.latestTag,
+        release.requiredConfirmation,
         helixDisruptionAcknowledged,
         csrfToken,
       );
@@ -900,7 +911,7 @@ export function HostUpdatesPanel({
         "helix_release_apply",
         "Queued to download a digest-pinned Helix release",
       );
-      setHelixApplyOpen(false);
+      setRelease(null);
       setHelixDisruptionAcknowledged(false);
     } catch (requestError) {
       if (isSessionError(requestError)) onSessionExpired();
@@ -940,8 +951,8 @@ export function HostUpdatesPanel({
           <div class="update-hero-body">
             <strong>Helix is restarting</strong>
             <span>
-              This page reloads when the new dashboard answers. Game containers
-              stay running.
+              This page reloads when the dashboard answers. Confirm the installed
+              version after reconnecting. Game servers stay running.
             </span>
           </div>
         </section>
@@ -1151,7 +1162,7 @@ export function HostUpdatesPanel({
                   onClick={() => {
                     setHelixDisruptionAcknowledged(false);
                     setHelixError(null);
-                    setHelixApplyOpen(true);
+                    setRelease(data.helixSelfUpdate);
                   }}
                 >
                   <Icon name="update" size={15} />
@@ -1314,43 +1325,15 @@ export function HostUpdatesPanel({
           </div>
         </Dialog>
       )}
-      {helixApplyOpen && data !== null && (
+      {release && data !== null && (
         <Dialog
-          title={`Update Helix to ${data.helixSelfUpdate.latestVersion ?? data.helixSelfUpdate.latestTag}?`}
-          onClose={() => !startingMutation && setHelixApplyOpen(false)}
+          title={`Update Helix to ${release.latestVersion ?? release.latestTag ?? "the latest release"}?`}
+          onClose={() => !startingMutation && setRelease(null)}
           wide
         >
           <div class="package-apply-dialog">
             <InlineError message={helixError} />
-            <div class="package-apply-summary">
-              <strong>
-                {data.helixSelfUpdate.currentVersion} →{" "}
-                {data.helixSelfUpdate.latestVersion}
-              </strong>
-              <span>
-                Helix downloads the SHA-256-pinned GitHub source archive,
-                rebuilds only the dashboard and gateway, replaces helix-privd
-                and helix-terminald, health-checks, and restores those if the
-                new release does not come up. Game containers, AMP, and Plex
-                stay running. This is not git pull.
-              </span>
-            </div>
-            {data.helixSelfUpdate.releaseNotes !== null &&
-              data.helixSelfUpdate.releaseNotes.length > 0 && (
-                <div class="package-apply-preview">
-                  <span>{data.helixSelfUpdate.releaseNotes}</span>
-                </div>
-              )}
-            <div class="package-safety-note package-safety-note--warning">
-              <Icon name="warning" size={17} />
-              <div>
-                <strong>The dashboard will disconnect and come back</strong>
-                <span>
-                  Wait for the new version, then refresh. Linux is not
-                  rebooted.
-                </span>
-              </div>
-            </div>
+            <HelixPreflight release={release} blocked={blocked} />
             <label class="reboot-acknowledgement">
               <input
                 type="checkbox"
@@ -1361,10 +1344,9 @@ export function HostUpdatesPanel({
               />
               <span>
                 <strong>
-                  I understand Helix will restart the dashboard, gateway, and
-                  broker.
+                  I’ve saved my work and I’m ready for Helix to restart.
                 </strong>
-                <small>Game servers are not replaced by this job.</small>
+                <small>Wait for the dashboard to reconnect and confirm the installed version.</small>
               </span>
             </label>
           </div>
@@ -1373,7 +1355,7 @@ export function HostUpdatesPanel({
               class="button button--quiet"
               type="button"
               disabled={startingMutation}
-              onClick={() => setHelixApplyOpen(false)}
+              onClick={() => setRelease(null)}
             >
               Cancel
             </button>
@@ -1381,9 +1363,9 @@ export function HostUpdatesPanel({
               class="button button--danger"
               type="button"
               disabled={
-                startingMutation ||
+                mutationBusy ||
                 !helixDisruptionAcknowledged ||
-                data.helixSelfUpdate.latestTag === null
+                blocked !== null
               }
               onClick={() => void startHelixApply()}
             >

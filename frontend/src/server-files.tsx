@@ -8,6 +8,9 @@ import { FileManager, type FileManagerProps } from './file-manager';
 import { formatBytes } from './format';
 import { useJobPolling } from './job-polling';
 import { Dialog } from './modal';
+import { serverTool } from './server-tool-route';
+
+const WorldExplorer = serverTool('world explorer', () => import('./world-explorer').then(module => module.WorldExplorer));
 
 interface ServerFilesProps {
   detail: NativeServerDetail;
@@ -27,6 +30,7 @@ interface Drop {
 
 export function ServerFiles(props: ServerFilesProps) {
   const { detail, csrfToken, onSessionExpired } = props;
+  const [explore, setExplore] = useState(false);
   const [drop, setDrop] = useState<Drop | null>(null);
   useEffect(() => () => drop?.controller.abort(), [drop]);
   const interceptUpload: NonNullable<FileManagerProps['interceptUpload']> = (path, files, upload, refresh, data) => {
@@ -44,6 +48,11 @@ export function ServerFiles(props: ServerFilesProps) {
     return true;
   };
   return <>
+    {detail.kind === 'minecraft' && props.canManage && <div class="surface world-browser">
+      <button type="button" class="button button--quiet" aria-expanded={explore}
+        onClick={() => setExplore(value => !value)}>{explore ? 'Close world explorer' : 'Explore world files'}</button>
+      {explore && <WorldExplorer key={detail.id} id={detail.id} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+    </div>}
     <FileManager csrfToken={csrfToken} onSessionExpired={onSessionExpired}
       initialPath={detail.dataPath} root={{ path: detail.dataPath, label: detail.name }}
       {...(detail.kind === 'minecraft' ? { interceptUpload } : {})} />

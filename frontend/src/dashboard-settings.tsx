@@ -72,6 +72,7 @@ import {
   START_WITH_HOST_TITLE,
 } from './start-with-host';
 import { getSessionExpiry, setSessionExpiry } from './session-expiry-api';
+import { SessionActivityControl } from './session-activity';
 import { savePersistentSessionProof } from './persistent-session';
 import { DockerCleanupSettings } from './docker-cleanup-settings';
 
@@ -249,7 +250,7 @@ function SessionExpirySettings({
 
   return (
     <section class="settings-card">
-      <div class="settings-card__head"><div><Icon name="clock" /><span><h2>Signed-in session</h2><p>Keep this browser signed in, or use a shorter timed session.</p></span></div><InfoTip text="Page refreshes keep either session mode signed in. Turning Stay signed in on extends the session until you sign out, change the password, or reach the 400-day safety cap. Helix still requires both the HttpOnly session cookie and its origin-scoped request proof." /></div>
+      <div class="settings-card__head"><div><Icon name="clock" /><span><h2>Sessions and security</h2><p>Review sign-ins and choose the expiry policy for all dashboard sessions.</p></span></div><InfoTip text="Stay signed in extends active sessions until sign-out, a password change or the 400-day safety cap. Existing browsers may still need to sign in again when their cookies expire. Expired sessions stay signed out." /></div>
       <div class="host-boot-control">
         <div>
           <span>Stay signed in</span>
@@ -270,6 +271,7 @@ function SessionExpirySettings({
         </button>
       </div>
       {error !== null && <InlineError message={error} />}
+      <SessionActivityControl csrfToken={csrfToken} />
     </section>
   );
 }
@@ -1156,7 +1158,7 @@ export function DashboardSettingsPage({
           timezone={hostIntegration.data?.timezone ?? null}
           canManage={user.capabilities.includes('system.settings.write')}
         />
-        <SessionExpirySettings csrfToken={csrfToken} canManage={user.capabilities.includes('users.manage')} />
+        <SessionExpirySettings key={user.id} csrfToken={csrfToken} canManage={user.capabilities.includes('users.manage')} />
         <AccountSettings user={user} csrfToken={csrfToken} onAccountUpdated={onAccountUpdated} />
       </div>
     </div>

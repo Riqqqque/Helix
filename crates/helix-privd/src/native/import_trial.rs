@@ -1,4 +1,4 @@
-//! Import-only rehearsal. Never mount a staged or live instance in a trial:
+//! Import and modpack update rehearsals. Never mount a staged or live instance in a trial:
 //! even a staged tree can contain hard links into the previous installation.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -6,7 +6,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 
 type TrialResult = Result<(), (String, Option<String>)>;
 
-const TRIAL_PROPERTIES: &str = "server-port=25565\nserver-ip=127.0.0.1\nenable-status=true\n\
+pub(super) const TRIAL_PROPERTIES: &str = "server-port=25565\nserver-ip=127.0.0.1\nenable-status=true\n\
     enable-rcon=false\nenable-query=false\nonline-mode=false\nmax-players=1\n\
     view-distance=3\nsimulation-distance=3\nspawn-protection=0\nlevel-name=trial\n";
 
@@ -100,12 +100,11 @@ fn trial_args(m: &InstanceManifest, root: &Path, bootstrap: bool) -> Result<Vec<
         .strip_prefix("eclipse-temurin@sha256:")
         .is_some_and(|hash| valid_hex(hash, 64))
         || m.run_uid == 0
-        || !matches!(
+        || !m.is_minecraft()
+        || (bootstrap && m.software != MinecraftSoftware::Fabric)
+        || matches!(
             m.software,
-            MinecraftSoftware::Fabric
-                | MinecraftSoftware::Quilt
-                | MinecraftSoftware::Forge
-                | MinecraftSoftware::NeoForge
+            MinecraftSoftware::Custom | MinecraftSoftware::Pumpkin | MinecraftSoftware::Calcite
         )
     {
         return Err(
@@ -291,7 +290,7 @@ impl NativeManager {
                 } else if ready {
                     "Confirming the isolated server stays online"
                 } else {
-                    "Testing mods in a temporary offline world"
+                    "Testing startup in the isolated offline world"
                 };
                 progress(
                     &format!("{stage} · {elapsed}s"),
@@ -325,6 +324,21 @@ impl NativeManager {
         result
     }
 
+    pub(super) fn run_installed_clone(
+        &self,
+        manifest: &InstanceManifest,
+        root: &Path,
+        deadline: Instant,
+        progress: &JobProgress<'_>,
+    ) -> Result<(), String> {
+        let args = trial_args(manifest, root, false)?;
+        for path in [root.join("seed"), root.join("mods")] {
+            self.chown_instance(&path, manifest.run_uid)?;
+        }
+        self.run_trial(&args, false, deadline, progress)
+            .map_err(|(message, _private_logs)| message)
+    }
+
     pub(super) fn trial_client_import(
         &self,
         manifest: &InstanceManifest,
@@ -332,7 +346,18 @@ impl NativeManager {
         deadline: Instant,
         progress: &JobProgress<'_>,
     ) -> TrialResult {
-        progress("Preparing a private copy for the import trial", 73);
+        self.trial_with_eula(manifest, candidate, deadline, progress, b"eula=true\n")
+    }
+
+    pub(super) fn trial_with_eula(
+        &self,
+        manifest: &InstanceManifest,
+        candidate: &Path,
+        deadline: Instant,
+        progress: &JobProgress<'_>,
+        eula: &[u8],
+    ) -> TrialResult {
+        progress("Preparing a private copy for the isolated trial", 73);
         let root = self
             .instance_root
             .join(format!(".trial-{}", Uuid::new_v4()));
@@ -425,7 +450,7 @@ impl NativeManager {
                 0o600,
             )
             .map_err(no_retry)?;
-            write_new_file(&seed.join("eula.txt"), b"eula=true\n", 0o600).map_err(no_retry)?;
+            write_new_file(&seed.join("eula.txt"), eula, 0o600).map_err(no_retry)?;
             for path in [&mods, &seed] {
                 self.chown_instance(path, manifest.run_uid)
                     .map_err(no_retry)?;
@@ -491,6 +516,18 @@ mod tests {
                 .iter()
                 .any(|a| a == "--mount=type=bind,src=/scratch/bootstrap,dst=/data")
         );
+        for software in [MinecraftSoftware::Vanilla, MinecraftSoftware::Paper] {
+            m.software = software;
+            assert!(
+                trial_args(&m, path, false)
+                    .unwrap()
+                    .iter()
+                    .any(|a| a == "--network=none")
+            );
+            assert!(trial_args(&m, path, true).is_err());
+        }
+        m.software = MinecraftSoftware::Custom;
+        assert!(trial_args(&m, path, false).is_err());
         m.software = MinecraftSoftware::NeoForge;
         m.unix_args = Some("libraries/net/neoforged/unix_args.txt".into());
         assert!(

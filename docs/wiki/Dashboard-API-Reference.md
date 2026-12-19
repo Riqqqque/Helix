@@ -95,6 +95,8 @@ The bundled gateway also caps every request body at 12 MiB (6 MiB before 1.10.2,
 | `POST` | `/api/v1/auth/login` | None | `loginName`, `password` | Sets the `helix_session` cookie. Returns `user`, `csrfToken`, `expiresAtUnixMs`, `sessionExpires`. Rate limited per client and per account |
 | `GET` | `/api/v1/auth/me` | Session | | Current `user` (id, login name, display name, capabilities), `expiresAtUnixMs`, `sessionExpires` |
 | `POST` | `/api/v1/auth/csrf` | Session | `{}` | Swaps the CSRF value; returns the new `csrfToken` |
+| `GET` | `/api/v1/auth/sessions` | Session | | This account’s active sessions and up to 30 recent security events |
+| `POST` | `/api/v1/auth/sessions/revoke` | Session | `confirm` must be `true` | Signs out all other active sessions for this account and returns the `revoked` count |
 | `GET` | `/api/v1/auth/session-expiry` | Session | | `expires`, `expiresAtUnixMs` |
 | `PUT` | `/api/v1/auth/session-expiry` | `users.manage` | `expires` (boolean) | `false` keeps the session until logout or a password change, capped at 400 days. `true` returns to 30 minutes idle, 8 hours at most |
 | `POST` | `/api/v1/auth/account` | `users.manage` + current password | `currentPassword`, `loginName`, `displayName`, optional `newPassword` | Changes login name, display name and optionally the password. Changing the password or account invalidates every server API token |
@@ -108,7 +110,7 @@ The bundled gateway also caps every request body at 12 MiB (6 MiB before 1.10.2,
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/health` | `system.view` | | Dependency health |
 | `GET` | `/api/v1/system/overview` | `system.view` | | CPU, memory, storage and network snapshot |
-| `GET` | `/api/v1/host/inventory` | `system.view` | | Disks, mounts, interfaces, routes, services, processes, thread count, CPU model, listeners |
+| `GET` | `/api/v1/host/inventory` | `system.view` | Optional `section` | Normal host inventory when omitted. `drives` returns a passive drive snapshot. `drive_temperatures` also reads sensors on demand and may wake disks. See [Health](https://github.com/Riqqqque/Helix/wiki/Health). |
 | `GET` | `/api/v1/host/integration` | `system.view` | | Docker and broker state, Helix container policies, reboot preflight and state |
 | `PUT` | `/api/v1/host/integration/start-on-boot` | `system.settings.write` | `enabled` (boolean) | Sets the restart policy on the Helix dashboard and gateway containers only |
 | `GET` | `/api/v1/host/reboot/preflight` | `system.view` | | Active players, running servers, jobs, and anything blocking a reboot |
@@ -124,6 +126,8 @@ See [Network, Host, and Updates](https://github.com/Riqqqque/Helix/wiki/Network-
 | Method | Path | Capability | Body or query | Does |
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/settings/preferences` | `dashboard.customize` | | Saved dashboard preferences and their revision |
+| `GET` | `/api/v1/settings/preferences/history` | `dashboard.customize` | | List saved Home revisions belonging to the signed-in account |
+| `GET` | `/api/v1/settings/preferences/history/{revision}` | `dashboard.customize` | | Retrieve one retained Home version for review |
 | `PUT` | `/api/v1/settings/preferences` | `dashboard.customize` | `expectedRevision` and `preferences` with `navigationOrder`, `metricsRefreshMs`, `homeWidgets`, `homeTemplates`, `activeHomeId`, `colors` (`accent`, `text`, `surface`), `serversEnabled`, `hiddenPages` | Saves preferences. Stale revisions return HTTP 409. |
 | `GET` | `/api/v1/weather` | `dashboard.customize` | Query `location` (2–120 characters), `unit` (`celsius` or `fahrenheit`) | Current weather and forecast for one place |
 
@@ -337,13 +341,22 @@ Don't Starve Together 1–8 GiB, 1–64; Vintage Story 2–32 GiB, 1–64; Hytal
 [Servers and Marketplace](https://github.com/Riqqqque/Helix/wiki/Servers-and-Marketplace)
 and [Game Hosting and Capacity](https://github.com/Riqqqque/Helix/wiki/Game-Hosting-and-Capacity).
 
+### Choosing a loader build
+
+For `GET /api/v1/servers/minecraft/versions`, Forge and NeoForge include a
+`loader_builds` array with `version`, `loader` and `preview` fields. Read
+`latest_version` to follow the recommended or stable default. The first
+entry in `versions` may be a preview. Submit the exact game version to opt
+into that build. Both `neoforge` and `neo_forge` are accepted as software
+names. Saved server definitions continue to use `neo_forge`.
+
 ### Calcite creation
 
 Use `GET /api/v1/servers/minecraft/versions?software=calcite` to check
 availability. For a fresh [Calcite](https://github.com/Riqqqque/Helix/wiki/Calcite) server use `"software": "calcite"`
 and `"version": "26.4"`. Omit `custom_jar` and `pumpkin_bedrock_port`.
 The EULA acceptance requirement remains in effect. The `latest` option
-selects the pinned Calx build, `nightly-2026-12-14`. Runtime changes and
+selects the pinned Calx build, `nightly-2026-12-17`. Runtime changes and
 migration are unavailable.
 
 ## Servers: port pools
@@ -445,6 +458,7 @@ Back up first and start the game manually after installation.
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/servers/{instance_id}/backups` | `games.view` | | Backups, trash, keep rules and trash rules |
 | `POST` | `/api/v1/servers/{instance_id}/backups/{backup_id}/download` | `games.backups.manage` | `{"action":"stat"}`, or `{"action":"download","offset":N,"length":N,"expected_revision":"..."}` with `length` up to 1 MiB | Exports the original archive in chunks. Use the extension from `stat.path` (`.tar.gz` or `.tar.zst`). Two requests at a time |
+| `POST` | `/api/v1/servers/{instance_id}/backups/{backup_id}/verify` | `games.backups.manage` | `{}` | Queues a read-only archive check. The catalog entry includes `checked_at_unix_ms` while the checked files are unchanged. |
 | `POST` | `/api/v1/servers/{instance_id}/backups/{backup_id}/restore` | `games.backups.manage` | No body | Prepares the restore first, stops the game if running, backs up the current files and swaps folders. A previously running game starts again |
 | `DELETE` | `/api/v1/servers/{instance_id}/backups/{backup_id}` | `games.backups.manage` | No body | Moves a backup to the backup trash |
 | `POST` | `/api/v1/servers/{instance_id}/backups/trash/{trash_id}/restore` | `games.backups.manage` | No body | Takes a backup back out of the trash |

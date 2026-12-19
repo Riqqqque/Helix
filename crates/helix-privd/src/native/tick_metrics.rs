@@ -65,6 +65,7 @@ impl NativeManager {
             &manifest.container_name,
         ], 2)?;
         if state.trim() != format!("true|{}|true|false", manifest.id)
+            || !manifest.uses_minecraft_rcon()
             || manifest.rcon_port == 0
             || manifest.rcon_password.is_empty()
         {

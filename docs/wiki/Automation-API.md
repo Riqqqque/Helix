@@ -236,6 +236,7 @@ the flag and start the server again.
 | `list_backups` | `backups.read` | none | Backups, trash, keep rules and trash rules (see below) |
 | `server_backup_download` | `backups.read` | `backup_id`, `request`: `{"action":"stat"}` or `{"action":"download","offset":N,"length":N,"expected_revision":"..."}` | Exports the original `.tar.gz` or `.tar.zst` archive in chunks of up to 1 MiB |
 | `server_action` with `backup` | `backups.write` | `action: "backup"` | A job. See [Backup modes](#backup-modes) |
+| `verify_backup` | `backups.write` | `backup_id` | Queues a read-only archive check and records its last successful time. No game launch. |
 | `restore_backup` | `backups.write` | `backup_id` | A job. Stops the server, takes a safety backup, restores, and starts it again if it was running |
 | `trash_backup` | `backups.write` | `backup_id` | Moves a backup to this server's backup trash |
 | `restore_trashed_backup` | `backups.write` | `trash_id` | Undoes a deletion |
@@ -661,7 +662,7 @@ See [Deploying File Changes](https://github.com/Riqqqque/Helix/wiki/Deploying-Fi
 ### Submitting
 
 Operations that take time return `{"job_id": "...", "reused": false}`. They
-include every `server_action`, `restore_backup`, `install_server_marketplace_content`,
+include every `server_action`, `verify_backup`, `restore_backup`, `install_server_marketplace_content`,
 `change_native_runtime`, `deploy_pending_changes`, `transfer_server_content`,
 and the Valheim jobs. `reused: true` means the same operation was already
 queued or running for that server, so you got that job.

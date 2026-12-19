@@ -41,7 +41,16 @@
 | Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-## What’s new in 1.17.0
+## What’s new in 1.18.0
+
+- Open Recovery to review Home history, export an encrypted copy or verify a
+  game backup while the server runs.
+- Use Crash Doctor to inspect Minecraft logs locally. Test a modpack update
+  or boot a temporary clone in isolation before changing your server.
+- Review recent sign-ins, host trends and local alerts. Pause an upload and
+  resume it in the same tab.
+
+## Previously in 1.17.0
 
 - **HTTPS on your existing port.** Before upgrading, save unfinished edits.
   [Verify the new certificate](https://github.com/Riqqqque/Helix/wiki/Installation-and-Configuration#verify-the-gateway-certificate)
@@ -185,7 +194,7 @@ To move a tested configuration to another server, choose which files to
 Choose **Servers → New server → Minecraft → Calcite**. Helix runs
 [ellipog/Calcite](https://github.com/ellipog/calcite), written in Calx,
 using the official Linux x86-64 and ARM64 container image pinned to
-[nightly-2026-12-14](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-14).
+[nightly-2026-12-17](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-17).
 Players join with Minecraft Java Edition 26.4 over TCP. The server runs
 without a JVM.
 

@@ -1,8 +1,14 @@
 import render from 'preact-render-to-string';
 import { describe, expect, it } from 'vitest';
-import { ALL_PERMISSIONS, ServerTokenSettings, canIssueToken, catalog, individualPermissions, permissionLabel, tokenStatus } from './server-token-settings';
+import { limitedGrants, ALL_PERMISSIONS, ServerTokenSettings, canIssueToken, catalog, individualPermissions, permissionLabel, tokenStatus } from './server-token-settings';
 
 describe('server token settings', () => {
+  it('keeps limited grants scoped to status, start and restart', () => {
+    expect(limitedGrants.map(grant => grant.permissions)).toEqual([
+      ['view'], ['view', 'start'], ['view', 'start', 'restart'],
+    ]);
+  });
+
   it('loads token management on demand without exposing any credentials', () => {
     const html = render(<ServerTokenSettings csrfToken="never-display-this-proof" servers={[]} />);
     expect(html).toContain('Server API tokens');

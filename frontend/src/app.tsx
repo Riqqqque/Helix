@@ -48,12 +48,18 @@ import {
   preloadNetworkOperationsRoute,
 } from './infrastructure-routes';
 import { Dialog } from './modal';
-import { serverDetailHash } from './server-hash';
+import { serverDetailHash, serverTools } from './server-hash';
 import { readHiddenImportedServers, readForgottenImportedServers } from './imported-server-visibility';
 import { dashboardSectionForHash, type DashboardSectionId } from './navigation';
 import type { NavArrangeApi } from './nav-arrange';
 import { preloadServersRoute, ServersRoute } from './servers-route';
 import { preloadSettingsRoute, SettingsRoute } from './settings-route';
+import { RecoveryRoute, HealthRoute, ActivityRoute } from './workspace-routes';
+import { FileTransferStatus } from './file-transfer-status';
+import { useWatches } from './watch-rules';
+import { useHealthHistory } from './health-history';
+import { searchHomes } from './home-search';
+import type { HomeTemplate } from './home-layout';
 import { preloadMachinesRoute, MachinesRoute } from './machines-route';
 import { preloadTerminalRoute, TerminalRoute } from './terminal-route';
 import {
@@ -90,6 +96,9 @@ const navigation: ReadonlyArray<{
   { id: 'hooks', label: 'Hooks', description: 'Connected services', icon: 'hooks' },
   { id: 'strands', label: 'Strands', description: 'Installable extensions', icon: 'strands' },
   { id: 'globe', label: 'Globe', description: 'World map of connections', icon: 'globe' },
+  { id: 'recovery', label: 'Recovery', description: 'Backups, notes and shortcut history', icon: 'backup' },
+  { id: 'health', label: 'Health', description: 'Capacity, memory and service health', icon: 'activity' },
+  { id: 'activity', label: 'Activity', description: 'Job history and alert rules', icon: 'bell' },
   { id: 'settings', label: 'Settings', description: 'Dashboard and account', icon: 'settings' },
 ];
 
@@ -274,7 +283,8 @@ function Sidebar({
             onAdd={(page) => arrange.addArrangedPage(hiddenPages, page, onHiddenPagesChange, onServersEnabledChange)}
           />
         )}
-        <a href="#settings" class={`nav-item nav-item--settings${active === 'settings' ? ' is-active' : ''}`} aria-current={active === 'settings' ? 'page' : undefined} title="Dashboard and account settings" onPointerEnter={preloadForSection('settings', csrfToken)} onFocus={preloadForSection('settings', csrfToken)}><Icon name="settings" size={19} /><span>Settings</span></a>
+        <a href="#recovery" class={`nav-item nav-item--settings${active === 'recovery' ? ' is-active' : ''}`} aria-current={active === 'recovery' ? 'page' : undefined} title="Backups and Home history"><Icon name="backup" size={19} /><span>Recovery</span></a>
+        <a href="#settings" class={`nav-item${active === 'settings' ? ' is-active' : ''}`} aria-current={active === 'settings' ? 'page' : undefined} title="Dashboard and account settings" onPointerEnter={preloadForSection('settings', csrfToken)} onFocus={preloadForSection('settings', csrfToken)}><Icon name="settings" size={19} /><span>Settings</span></a>
       </nav>
       <div class="sidebar-foot">
         <span class={`status-dot status-dot--${status.tone}`} />
@@ -299,7 +309,7 @@ function MobileNav({
   serversEnabled: boolean;
 }) {
   const visible = visibleDashboardSections(order, hiddenPages, serversEnabled);
-  const items = [...visible, 'settings' as const].map((id) => navigation.find((entry) => entry.id === id)!);
+  const items = [...visible, 'recovery' as const, 'settings' as const].map((id) => navigation.find((entry) => entry.id === id)!);
   return (
     <nav class="mobile-nav" aria-label="Dashboard">
       {items.map((item) => (
@@ -426,15 +436,14 @@ function useOperations(userId: string): ResumableOperation[] {
 
 function NotificationsMenu({
   items,
-  userId,
+  operations,
 }: {
   items: ReadonlyArray<{ id: string; title: string; body: string; href: string }>;
-  userId: string;
+  operations: ResumableOperation[];
 }) {
   const { open, setOpen, ref } = useTopbarMenu();
   const [, setTick] = useState(0);
   const visible = items.filter((item) => !isDismissed(item.id));
-  const operations = useOperations(userId);
   const count = visible.length + operations.length;
   useEffect(() => {
     const refresh = (): void => setTick((value) => value + 1);
@@ -455,6 +464,7 @@ function NotificationsMenu({
       {open && (
         <div class="notifications-menu" role="dialog" aria-label="Notifications">
           <h2>Notifications</h2>
+          <a href="#activity" onClick={() => setOpen(false)}>All jobs and alert rules</a>
           {count === 0 ? <p>No notices right now.</p> : visible.map((item) => (
             <div class="notifications-item" key={item.id}>
               <div>
@@ -475,33 +485,45 @@ function NotificationsMenu({
 }
 
 export function switchResults(pages: readonly DashboardSectionId[], servers: readonly ManagedServer[], query: string) {
-  const results = [...pages, 'settings' as const].map((id) => {
+  const results = [...pages, 'health' as const, 'activity' as const, 'recovery' as const, 'settings' as const].map((id) => {
     const page = navigation.find((item) => item.id === id)!;
     return { href: '#' + id, label: page.label, detail: page.description, icon: page.icon };
   });
+  const term = query.trim().toLowerCase();
+  const terms = term.split(/\s+/u);
   if (pages.includes('servers')) {
     const excluded = new Set([...readHiddenImportedServers(), ...readForgottenImportedServers()]);
     for (const server of servers) {
-      if (!excluded.has(server.id)) results.push({
-        href: serverDetailHash(server.id), label: server.name, detail: server.software, icon: 'servers',
-      });
+      if (excluded.has(server.id)) continue;
+      const href = serverDetailHash(server.id);
+      results.push({ href, label: server.name, detail: server.software, icon: 'servers' });
+      if (server.manager !== 'helix' || !term) continue;
+      for (const tool of serverTools) {
+        const action = tool === 'console' && server.kind === 'minecraft' ? 'Crash Doctor'
+          : tool === 'advanced' && server.kind === 'minecraft' ? 'Test a clone' : '';
+        if (terms.some(word => tool.includes(word) || action.toLowerCase().includes(word))) results.push({
+          href: href + '?tab=' + tool, label: tool[0]!.toUpperCase() + tool.slice(1) + ' · ' + server.name,
+          detail: action || server.software, icon: 'servers',
+        });
+      }
     }
   }
-  const term = query.trim().toLowerCase();
-  return results.filter((item) => item.label.toLowerCase().includes(term) || item.detail.toLowerCase().includes(term))
+  return results.filter((item) => terms.every(word => (item.label + ' ' + item.detail).toLowerCase().includes(word)))
     .sort((a, b) => Number(b.label.toLowerCase().startsWith(term)) - Number(a.label.toLowerCase().startsWith(term)));
 }
 
-function QuickSwitch({ pages, servers, close }: {
+function QuickSwitch({ pages, servers, homes, close }: {
+  homes: HomeTemplate[];
   pages: readonly DashboardSectionId[];
   servers: readonly ManagedServer[];
   close: () => void;
 }) {
   const [query, setQuery] = useState('');
   const results = switchResults(pages, servers, query);
+  const saved = useMemo(() => pages.includes('home') ? searchHomes(homes, query) : [], [homes, pages, query]);
   return (
     <Dialog title="Quick switch" onClose={close}>
-      <input class="switch-search" data-modal-autofocus type="search" placeholder="Find a page or server" aria-label="Find a page or server"
+      <input class="switch-search" data-modal-autofocus type="search" placeholder="Pages, servers, shortcuts and notes" aria-label="Search Helix" autoComplete="off" spellcheck={false}
         value={query} onInput={(event) => setQuery(event.currentTarget.value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.isComposing && results[0]) {
@@ -514,7 +536,12 @@ function QuickSwitch({ pages, servers, close }: {
         {results.map((item) => <a key={item.href} href={item.href} onClick={close}>
           <Icon name={item.icon} size={18} /><span>{item.label}</span><small>{item.detail}</small>
         </a>)}
-        {!results.length && <span role="status">No matches</span>}
+        {saved.map(item => item.url ?
+          <a key={item.id} href={item.url} target="_blank" rel="noopener noreferrer" onClick={close}>
+            <Icon name="home" size={18} /><span>{item.label}</span><small>{item.home} · Shortcut</small>
+          </a> : <details key={item.id}><summary>{item.label} <small>{item.home} · Note</small></summary>
+            <p>{item.note || 'Empty page'}</p></details>)}
+        {!results.length && !saved.length && <span role="status">No matches</span>}
       </div>
     </Dialog>
   );
@@ -527,6 +554,7 @@ function Topbar({
   refreshedAt,
   user,
   notices,
+  operations,
   onRefresh,
   onLogout,
   theme,
@@ -537,6 +565,7 @@ function Topbar({
   hostname: string;
   refreshedAt: number | null;
   user: AuthenticatedUser;
+  operations: ResumableOperation[];
   notices: ReadonlyArray<{ id: string; title: string; body: string; href: string }>;
   onRefresh: () => Promise<void>;
   onLogout: () => Promise<void>;
@@ -566,7 +595,7 @@ function Topbar({
         <button type="button" class="icon-button quick-switch" onClick={openSwitch} aria-label="Quick switch" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k">
           <Icon name="search" size={17} /><span>Quick switch</span><kbd>Ctrl K</kbd>
         </button>
-        <NotificationsMenu key={user.id} userId={user.id} items={notices} />
+        <NotificationsMenu key={user.id} operations={operations} items={notices} />
         <button class="icon-button" type="button" disabled={manualRefresh} onClick={() => void refreshNow()} aria-label="Refresh dashboard" aria-busy={manualRefresh}>
           <Icon name="refresh" />
         </button>
@@ -627,17 +656,16 @@ function OperationItem({ operation, history = false }: { operation: ResumableOpe
 }
 
 function OperationContinuity({
-  userId,
+  operations,
   csrfToken,
   onRefresh,
   onSessionExpired,
 }: {
-  userId: string;
+  operations: ResumableOperation[];
   csrfToken: string;
   onRefresh: () => Promise<void>;
   onSessionExpired: () => void;
 }) {
-  const operations = useOperations(userId);
   const [trackingError, setTrackingError] = useState<{ id: string; message: string } | null>(null);
   const [tick, setTick] = useState(0);
   const visible = visibleOperationNotices(operations);
@@ -686,9 +714,9 @@ function OperationContinuity({
         if (shouldRefresh) void onRefresh();
       }).finally(() => { inFlight = false; });
     };
-    const timer = window.setInterval(poll, 1_000);
+    const stopPolling = pollWhenVisible(poll, 1_000);
     return () => {
-      window.clearInterval(timer);
+      stopPolling();
       controller.abort();
     };
   }, [activeIds, csrfToken, onRefresh, onSessionExpired]);
@@ -713,8 +741,11 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
   const [theme, setTheme] = useState<ThemePreference>(readThemePreference);
   const dashboardPreferences = useDashboardPreferences(csrfToken, onSessionExpired);
   const { navigationOrder, hiddenPages, metricsRefreshMs: refreshIntervalMs, serversEnabled } = dashboardPreferences;
-  const hostIntegrationNeeded = active === 'overview' || active === 'settings';
+  const hostIntegrationNeeded = active === 'overview' || active === 'settings' || active === 'health';
   const data = useDashboardData(csrfToken, onSessionExpired, refreshIntervalMs, hostIntegrationNeeded);
+  const history = useHealthHistory(user.id, data);
+  const jobs = useOperations(user.id);
+  const watches = useWatches(user.id, data, jobs);
   useEffect(() => {
     preloadForSection(active, csrfToken)?.();
   }, [active, csrfToken]);
@@ -751,14 +782,14 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
     });
   };
 
-  const notices = (data.inventory.data?.mounts ?? [])
+  const notices = watches.notices.concat((data.inventory.data?.mounts ?? [])
     .filter((mount) => mount.usePercent >= 90)
     .map((mount) => ({
       id: `capacity:${mount.target}`,
       title: `${mount.target} is ${formatPercent(mount.usePercent)} full`,
       body: `${formatBytes(mount.availableBytes)} remains on ${mount.source}.`,
       href: '#storage',
-    }));
+    })));
 
   const [switchOpen, setSwitchOpen] = useState(false);
   useEffect(() => {
@@ -777,7 +808,7 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
 
   return (
     <>
-      {switchOpen && <QuickSwitch pages={visibleDashboardSections(navigationOrder, hiddenPages, serversEnabled)} servers={data.servers.data ?? []} close={() => setSwitchOpen(false)} />}
+      {switchOpen && <QuickSwitch pages={visibleDashboardSections(navigationOrder, hiddenPages, serversEnabled)} homes={dashboardPreferences.homeTemplates} servers={data.servers.data ?? []} close={() => setSwitchOpen(false)} />}
       <a class="skip-link" href="#main-content" onClick={(event) => {
         event.preventDefault();
         document.getElementById('main-content')?.focus();
@@ -785,9 +816,13 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
       <div class={`dashboard-shell${homeFocused ? ' is-home-focus' : ''}`}>
         <Sidebar active={active} status={liveStatus([data.overview.phase, data.inventory.phase, data.servers.phase])} csrfToken={csrfToken} order={navigationOrder} hiddenPages={hiddenPages} serversEnabled={serversEnabled} onOrderChange={changeNavigationOrder} onHiddenPagesChange={dashboardPreferences.setHiddenPages} onServersEnabledChange={dashboardPreferences.setServersEnabled} />
         <div class="dashboard-workspace">
-          <Topbar openSwitch={() => setSwitchOpen(true)} section={active} hostname={hostname} refreshedAt={refreshedAt} user={user} notices={notices} onRefresh={data.refresh} onLogout={onLogout} theme={theme} onThemeChange={setTheme} />
+          <Topbar openSwitch={() => setSwitchOpen(true)} section={active} hostname={hostname} refreshedAt={refreshedAt} user={user} operations={jobs} notices={notices} onRefresh={data.refresh} onLogout={onLogout} theme={theme} onThemeChange={setTheme} />
           <MobileNav active={active} csrfToken={csrfToken} order={navigationOrder} hiddenPages={hiddenPages} serversEnabled={serversEnabled} />
           <main id="main-content" tabIndex={-1}>
+            <FileTransferStatus key={user.id} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />
+            {active === 'activity' && <ActivityRoute data={data} jobs={jobs} watches={watches} />}
+            {active === 'health' && <HealthRoute csrfToken={csrfToken} data={data} history={history} />}
+            {active === 'recovery' && <RecoveryRoute key={user.id} preferences={dashboardPreferences} serversEnabled={serversEnabled} servers={data.servers} csrfToken={csrfToken} capabilities={user.capabilities} onSessionExpired={onSessionExpired} />}
             {active === 'overview' && <OverviewRoute data={data} themeLabel={themeLabel} csrfToken={csrfToken} canManageDocker={user.capabilities.includes('system.settings.write')} onSessionExpired={onSessionExpired} />}
             {active === 'home' && <HomeRoute serversEnabled={serversEnabled} serversPhase={data.servers.phase} overviewPhase={data.overview.phase} inventoryPhase={data.inventory.phase} overview={data.overview.data} inventory={data.inventory.data} servers={data.servers.data ?? []} displayName={user.displayName} templates={dashboardPreferences.homeTemplates} activeHomeId={dashboardPreferences.activeHomeId} syncStatus={dashboardPreferences.syncStatus} onHomeChange={dashboardPreferences.setHomeState} csrfToken={csrfToken} homeFocus={homeFocused} onHomeFocusToggle={toggleHomeFocus} canManageDocker={user.capabilities.includes('system.settings.write')} onSessionExpired={onSessionExpired} />}
             {active === 'storage' && <StoragePageRoute data={data} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
@@ -804,7 +839,7 @@ export function Dashboard({ user, csrfToken, onSessionExpired, onAccountUpdated,
           </main>
         </div>
       </div>
-      <OperationContinuity key={user.id} userId={user.id} csrfToken={csrfToken} onRefresh={data.refresh} onSessionExpired={onSessionExpired} />
+      <OperationContinuity key={user.id} operations={jobs} csrfToken={csrfToken} onRefresh={data.refresh} onSessionExpired={onSessionExpired} />
     </>
   );
 }

@@ -7,6 +7,11 @@ import { Icon } from './icons';
 import './server-token-settings.css';
 
 interface Token { id: string; name: string; servers: string[]; permissions: string[]; createdAt: number | null; expiresAt: number | null; lastUsedAt: number | null; revoked: boolean; authorized: boolean; viewable: boolean }
+export const limitedGrants = [
+  { name: 'Status only', permissions: ['view'] },
+  { name: 'Status and start', permissions: ['view', 'start'] },
+  { name: 'Status, start and restart', permissions: ['view', 'start', 'restart'] },
+];
 const EXPIRY_DAYS = [1, 7, 30, 90, 180, 365];
 /** Full access to scoped servers does not grant creation. */
 export const ALL_PERMISSIONS = 'all';
@@ -25,7 +30,7 @@ const PERMISSION_LABELS: Record<string, { title: string; detail: string }> = {
   settings: { title: 'Settings', detail: 'Properties, memory, ports' },
   update: { title: 'Update', detail: 'Server software and packs' },
   'backups.read': { title: 'Read backups', detail: 'List and download' },
-  'backups.write': { title: 'Manage backups', detail: 'Create, restore, delete' },
+  'backups.write': { title: 'Manage backups', detail: 'Create, verify, restore, delete' },
   network: { title: 'Network', detail: 'Open or close to the internet' },
   remove: { title: 'Remove server', detail: 'Move to Removed servers' },
 };
@@ -70,11 +75,11 @@ export function ServerTokenSettings({ csrfToken, servers }: { csrfToken: string;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState('');
-  const [days, setDays] = useState<number | null>(null);
+  const [days, setDays] = useState<number | null>(7);
   const [allowBenchmark, setAllowBenchmark] = useState(false);
   const [allowCreation, setAllowCreation] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
-  const [permissions, setPermissions] = useState<string[]>([ALL_PERMISSIONS]);
+  const [permissions, setPermissions] = useState<string[]>(['view']);
   const [secret, setSecretValue] = useState<{ token: string; title: string; note: string } | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [confirmRotate, setConfirmRotate] = useState<string | null>(null);
@@ -132,7 +137,9 @@ export function ServerTokenSettings({ csrfToken, servers }: { csrfToken: string;
       <form class="server-token-settings__form" onSubmit={(e) => { e.preventDefault(); void run(async () => {
         setSecret(null);
         const created = await requestJson('/api/v1/auth/server-tokens', (value) => secretFrom(value, 'new token'), { csrfToken, method: 'POST', body: { name: name.trim(), servers: selected, permissions: [...permissions, ...(allowCreation ? ['create'] : []), ...(allowBenchmark ? ['benchmark'] : [])], expires_in_days: days } });
-        setSecret({ token: created.token, title: `New token · ${name.trim()}`, note: issuedNote(created.viewable) }); setName(''); setAllowCreation(false); setAllowBenchmark(false); await refresh();
+        setSecret({ token: created.token, title: `New token · ${name.trim()}`, note: issuedNote(created.viewable) }); setName('');
+        setAllowCreation(false); setAllowBenchmark(false); setSelected([]); setDays(7); setPermissions(['view']);
+        await refresh();
       }); }}>
         <h3>New token</h3>
         <div class="server-token-settings__fields">
@@ -146,6 +153,16 @@ export function ServerTokenSettings({ csrfToken, servers }: { csrfToken: string;
         </fieldset>
         <fieldset disabled={busy}>
           <div class="server-token-settings__legend-row"><legend>Permissions</legend>{!fullAccess && <button class="button button--quiet button--small" type="button" onClick={() => setPermissions(permissions.length === individual.length ? [] : [...individual])}>{permissions.length === individual.length ? 'Clear' : 'Select all'}</button>}</div>
+          <div class="server-token-settings__choices">
+            {limitedGrants.filter(grant => grant.permissions.every(p => individual.includes(p))).map(grant =>
+              <button type="button" class="button button--quiet button--small" key={grant.name} onClick={() => {
+                setPermissions([...grant.permissions]);
+                setAllowCreation(false);
+                setAllowBenchmark(false);
+                setDays(previous => Math.min(previous ?? 7, 7));
+              }}>{grant.name}</button>)}
+          </div>
+          <small>Presets replace the permissions below and limit access to at most seven days. Keep one token per recipient and review the selected servers.</small>
           {data.permissions.includes(ALL_PERMISSIONS) && <label class="server-token-settings__full">
             <input type="checkbox" checked={fullAccess} onChange={() => setPermissions(fullAccess ? ['view'] : [ALL_PERMISSIONS])} />
             <span><strong>Full access</strong><small>Manage files, console, plugins, restarts, backups, settings, updates, network access and removal for servers in scope. Creation and load testing each require separate permission.</small></span>

@@ -589,6 +589,7 @@ function backupCompression(value: unknown): BackupCompression {
 }
 
 export interface ServerBackup {
+  checkedAtUnixMs?: number;
   compression: BackupCompression;
   id: string;
   createdAtUnixMs: number;
@@ -598,6 +599,7 @@ export interface ServerBackup {
 
 export interface ServerBackupCatalog {
   instanceId: string;
+  truncated?: boolean;
   backups: ServerBackup[];
   trash: ServerBackupTrash[];
   trashPolicy: ServerBackupTrashPolicy;
@@ -1205,6 +1207,7 @@ export function parseBackupCatalog(value: unknown): ServerBackupCatalog {
   const policy = expectRecord(root.trash_policy, 'backup trash policy');
   return {
     instanceId: expectString(root, 'instance_id', 'backup catalog'),
+    ...(root.backups_truncated === true ? { truncated: true } : {}),
     backups: array(root, 'backups', 'backup catalog', 2_048).map((entry) => {
       const backup = expectRecord(entry, 'server backup');
       return {
@@ -1213,6 +1216,7 @@ export function parseBackupCatalog(value: unknown): ServerBackupCatalog {
         createdAtUnixMs: number(backup, 'created_at_unix_ms'),
         sizeBytes: number(backup, 'size_bytes'),
         definitionPresent: boolean(backup, 'definition_present'),
+        ...(backup.checked_at_unix_ms == null ? {} : { checkedAtUnixMs: number(backup, 'checked_at_unix_ms') }),
       };
     }),
     trash: array(root, 'trash', 'backup catalog', 2_048).map((entry) => {
@@ -1305,6 +1309,7 @@ export interface MinecraftVersionCatalog {
   allowsLatest: boolean;
   latestVersion: string | null;
   versions: string[];
+  loaderBuilds?: Map<string, { loader: string; preview: boolean }>;
 }
 
 export function changeNativeRuntime(detail: NativeServerDetail, version: string | null, csrfToken: string): Promise<JobDispatch> {
@@ -1319,8 +1324,9 @@ function parseMinecraftVersionCatalog(value: unknown): MinecraftVersionCatalog {
     throw new ApiError('Minecraft versions returned an unsupported schema.');
   }
   const latest = root.latest_version;
-  return {
-    software: expectString(root, 'software', 'Minecraft versions') as MinecraftSoftware,
+  const software = expectString(root, 'software', 'Minecraft versions');
+  const catalog: MinecraftVersionCatalog = {
+    software: software === 'neo_forge' ? 'neoforge' : software as MinecraftSoftware,
     allowsLatest: boolean(root, 'allows_latest'),
     latestVersion: latest === null || latest === undefined ? null : expectString(root, 'latest_version', 'Minecraft versions'),
     versions: expectArray(root, 'versions', 'Minecraft versions', 128).map((entry) => {
@@ -1330,6 +1336,25 @@ function parseMinecraftVersionCatalog(value: unknown): MinecraftVersionCatalog {
       return entry;
     }),
   };
+  if (root.loader_builds !== undefined) {
+    const builds: NonNullable<MinecraftVersionCatalog['loaderBuilds']> = new Map();
+    for (const raw of expectArray(root, 'loader_builds', 'Minecraft versions', 128)) {
+      const item = expectRecord(raw, 'Loader build');
+      const game = expectString(item, 'version', 'Loader build');
+      const loader = expectString(item, 'loader', 'Loader build');
+      const preview = boolean(item, 'preview');
+      if (builds.has(game) || !catalog.versions.includes(game) || !/^\d+(?:\.\d+){1,3}(?:-beta)?$/.test(loader)
+        || (preview && game === catalog.latestVersion)) {
+        throw new ApiError('Minecraft versions returned an inconsistent loader build.');
+      }
+      builds.set(game, { loader, preview });
+    }
+    if (builds.size !== catalog.versions.length || !builds.has(catalog.latestVersion ?? '')) {
+      throw new ApiError('Minecraft versions returned an incomplete loader catalog.');
+    }
+    catalog.loaderBuilds = builds;
+  }
+  return catalog;
 }
 
 export function getMinecraftVersions(
@@ -1642,6 +1667,14 @@ export function saveServerSettings(id: string, settings: MinecraftSettings, csrf
 
 export function getServerBackups(id: string, csrfToken: string, signal?: AbortSignal): Promise<ServerBackupCatalog> {
   return requestJson(`/api/v1/servers/${encodeURIComponent(id)}/backups`, parseBackupCatalog, { csrfToken, signal });
+}
+
+export function verifyServerBackup(id: string, backupId: string, csrfToken: string): Promise<JobDispatch> {
+  return requestJson(
+    `/api/v1/servers/${encodeURIComponent(id)}/backups/${encodeURIComponent(backupId)}/verify`,
+    parseJobDispatch,
+    { method: 'POST', body: {}, csrfToken, timeoutMs: 20_000 },
+  );
 }
 
 export function restoreServerBackup(id: string, backupId: string, csrfToken: string): Promise<JobDispatch> {

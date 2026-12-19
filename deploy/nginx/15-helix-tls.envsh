@@ -50,3 +50,12 @@ export HELIX_BROWSER_ORIGIN HELIX_SECONDARY_BROWSER_ORIGIN
     openssl x509 -in identity/cert.pem -noout -checkend 0
     openssl x509 -in identity/cert.pem -noout -sha256 -fingerprint
 )
+
+# Export only the public validity date. Never rotate an identity on a timer.
+helix_end=$(openssl x509 -in /var/lib/helix-tls/identity/cert.pem -noout -enddate -dateopt iso_8601) || helix_end=
+HELIX_TLS_EXPIRES=${helix_end#notAfter=}
+case "$HELIX_TLS_EXPIRES" in
+    ????-??-??\ ??:??:??Z) ;;
+    *) HELIX_TLS_EXPIRES= ;;
+esac
+export HELIX_TLS_EXPIRES
