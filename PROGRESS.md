@@ -1,12 +1,19 @@
 # Helix Progress
 
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 
 This is the implementation ledger. [ROADMAP.md](ROADMAP.md) describes intended
 ordering; it is not evidence that a feature works.
 
 Status vocabulary: **NOT STARTED**, **DESIGNING**, **IMPLEMENTING**,
 **IMPLEMENTED — UNVALIDATED**, **TESTED**, **BLOCKED**, **COMPLETE**.
+
+## 1.18.1
+
+- Simulated player tests connect again. Before, every test stopped within
+  seconds because the player client could not read its own files.
+- If the player client itself stops, the error says so instead of pointing at
+  the server's version, slots and whitelist.
 
 ## 1.18.0
 

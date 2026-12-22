@@ -18,6 +18,9 @@ use uuid::Uuid;
 
 const MINUTE: u64 = 60_000;
 const CONNECT_BUDGET: u64 = 100;
+// The bundled client exits with this code once it has tried to join and could not
+// keep every player connected. Keep it in step with deploy/benchmark/client.mjs.
+const FAILED_LOAD: &str = "20";
 const ASSETS: &[(&str, &[u8])] = &[
     (
         "Dockerfile",
@@ -317,7 +320,7 @@ impl NativeManager {
                 )?;
                 if state.trim() != "true|0" {
                     if state.trim() != "false|0" {
-                        return Err("The simulated players did not complete the test. Check the server version, available slots, whitelist and client mod requirements.".into());
+                        return Err(failed_client(state.trim()));
                     }
                     let logs = self.docker(["logs", "--tail", "4", worker], 10)?;
                     let load = verified_result(&logs, players, seconds)?;
@@ -369,6 +372,20 @@ impl NativeManager {
             .map_err(|_| format!("could not remove the isolated player client {name}"))?;
         result
     }
+}
+
+// Uses only the exit code. Client and server output can hold arbitrary text.
+fn failed_client(state: &str) -> String {
+    let code = state.rsplit('|').next().unwrap_or_default();
+    if code == FAILED_LOAD {
+        return "The simulated players did not complete the test. Check the server version, available slots, whitelist and client mod requirements.".into();
+    }
+    let code = code
+        .parse::<u8>()
+        .map_or_else(|_| "unknown".to_owned(), |code| code.to_string());
+    format!(
+        "The simulated player client stopped unexpectedly (exit code {code}). This is a problem with the client container, not a server setting."
+    )
 }
 
 fn container_id(id: &str) -> bool {
@@ -493,6 +510,30 @@ mod tests {
             .unwrap(),
             b"current"
         );
+    }
+
+    #[test]
+    fn a_client_that_never_ran_is_not_blamed_on_the_server() {
+        let load = failed_client("false|20");
+        assert!(load.contains("whitelist"));
+        for code in ["1", "124", "137"] {
+            let message = failed_client(&format!("false|{code}"));
+            assert!(message.contains(&format!("exit code {code}")));
+            assert!(!message.contains("whitelist"));
+        }
+        assert!(failed_client("false|<b>server text</b>").contains("exit code unknown"));
+        // Both sides of the contract ship in this binary.
+        let asset = |name| {
+            let (_, body) = ASSETS.iter().find(|(asset, _)| *asset == name).unwrap();
+            std::str::from_utf8(body).unwrap()
+        };
+        assert!(asset("client.mjs").contains(&format!("exitCode = {FAILED_LOAD}\n")));
+        let dockerfile = asset("Dockerfile");
+        let readable = dockerfile
+            .find("RUN chmod 0644 client.mjs package.json package-lock.json")
+            .unwrap();
+        assert!(dockerfile.find("COPY client.mjs").unwrap() < readable);
+        assert!(readable < dockerfile.find("USER node").unwrap());
     }
 
     #[test]

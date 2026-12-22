@@ -124,13 +124,18 @@ if (import.meta.main) {
   // The only stdout contract is the fixed readiness marker and final counters.
   // Protocol diagnostics may contain arbitrary server-supplied strings.
   console.log = console.error = console.warn = () => {}
+  // The broker tells a failed load (20) from a client that never got that far.
+  // Keep this in step with FAILED_LOAD in benchmark.rs.
+  let exitCode = 1
   function fail () {
     writeSync(2, 'Minecraft simulation could not sustain the full player load.\n')
-    process.exit(1)
+    process.exit(exitCode)
   }
   process.on('uncaughtException', fail)
   process.on('unhandledRejection', fail)
-  const result = await simulate(options(process.env), () => writeSync(1, 'HELIX_LOAD_READY\n'))
+  const config = options(process.env)
+  exitCode = 20
+  const result = await simulate(config, () => writeSync(1, 'HELIX_LOAD_READY\n'))
   writeSync(1, JSON.stringify(result.stats) + '\n')
   if (!result.success) fail()
   process.exit(0)
