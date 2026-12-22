@@ -35,14 +35,18 @@
 
 ## Which version do I have?
 
-This wiki tracks the **1.18.0 source**. The installer normally downloads the
+This wiki tracks the **1.18.1 source**. The installer normally downloads the
 [latest published release](https://github.com/Riqqqque/Helix/releases/latest). A change can appear in the
 source and the wiki before your installation has it. Compare the version on
 your host with [release history](https://github.com/Riqqqque/Helix/wiki/Roadmap-and-Status) before following a
 new procedure.
 
-### In the 1.18.0 source
+### In the 1.18.1 source
 
+- Simulated player tests connect again. Before, every test stopped within
+  seconds because the player client could not read its own files.
+- If the player client itself stops, the error says so instead of pointing at
+  the server's version, slots and whitelist.
 - Open Recovery to review Home history, export an encrypted copy or verify a
   game backup while the server runs.
 - Use Crash Doctor to inspect Minecraft logs locally. Test a modpack update

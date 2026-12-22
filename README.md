@@ -41,7 +41,14 @@
 | Connect services or open an optional non-root shell | [Hooks and Terminal](https://github.com/Riqqqque/Helix/wiki/Hooks-and-Terminal) |
 | Recover a world or protect my dashboard | [Backups and recovery](#backups-and-recovery) |
 
-## What’s new in 1.18.0
+## What’s new in 1.18.1
+
+- Simulated player tests connect again. Before, every test stopped within
+  seconds because the player client could not read its own files.
+- If the player client itself stops, the error says so instead of pointing at
+  the server's version, slots and whitelist.
+
+## Previously in 1.18.0
 
 - Open Recovery to review Home history, export an encrypted copy or verify a
   game backup while the server runs.

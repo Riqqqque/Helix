@@ -23,6 +23,13 @@ Public-internet release remains blocked on supported-host lifecycle matrices,
 an independent security review, recovery and fault drills, independently signed
 artifacts, accessibility and mobile review, and broad game-version matrices.
 
+## Changes in the 1.18.1 source
+
+- Simulated player tests connect again. Before, every test stopped within
+  seconds because the player client could not read its own files.
+- If the player client itself stops, the error says so instead of pointing at
+  the server's version, slots and whitelist.
+
 ## Changes in the 1.18.0 source
 
 - Open Recovery to review Home history, export an encrypted copy or verify a
@@ -107,6 +114,7 @@ Check the installed version before relying on these features.
 
 | Release | Highlights |
 | --- | --- |
+| 1.18.1 | Simulated player tests connect again |
 | 1.18.0 | Recovery, Crash Doctor, isolated trials, activity and installer fixes |
 | 1.17.0 | Private HTTPS, Smart import, server creation and benchmark automation |
 | 1.16.2 | Accurate backup confirmations and readable progress counters |

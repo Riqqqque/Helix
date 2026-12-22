@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
 import test from 'node:test'
 import mc from 'minecraft-protocol'
 import minecraftData from 'minecraft-data'
@@ -68,6 +69,24 @@ test('an early disconnect during a sample fails and closes every client', async 
   assert.equal(success, false)
   assert.equal(stats.disconnected, 1)
   assert.equal(closed, true)
+})
+
+test('exit codes tell a failed load from a client that never tried to join', async () => {
+  // Hold a port that accepts connections and drops them, so no real server is involved.
+  const closed = createServer(socket => socket.destroy()).listen(0, '127.0.0.1')
+  await once(closed, 'listening')
+  try {
+    const run = async extra => {
+      const worker = spawn(process.execPath, ['client.mjs'], {
+        env: { ...env, PLAYERS: '1', GAME_PORT: String(closed.address().port), ...extra },
+        windowsHide: true, timeout: 20000, stdio: 'ignore'
+      })
+      return (await once(worker, 'close'))[0]
+    }
+    assert.deepEqual(await Promise.all([run({}), run({ MC_VERSION: 'latest' })]), [20, 1])
+  } finally {
+    closed.close()
+  }
 })
 
 test('two real offline clients walk and jump on a disposable 1.21.1 protocol fixture', { timeout: 24000 }, async t => {

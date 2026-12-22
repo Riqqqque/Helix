@@ -251,6 +251,10 @@ jobs:
           npm audit --audit-level=moderate
           npm test
 
+      - name: Test the simulated player image as its unprivileged user
+        working-directory: .
+        run: bash scripts/test-player-image.sh
+
   linux-package:
     name: Ubuntu systemd package lifecycle
     runs-on: ubuntu-24.04

@@ -4,6 +4,14 @@ This file records user-visible and operator-visible changes. Numbered GitHub
 releases pin a source archive with SHA-256 checksums. That is a private-LAN
 release, not a public-internet support promise.
 
+## 1.18.1 - 2026-12-21
+
+- Simulated player tests work again. The player client could not read its own
+  files, so every test failed within seconds without connecting. The client image
+  is rebuilt on the next test.
+- When the player client itself stops, the error says so instead of pointing at
+  the server's version, slots and whitelist.
+
 ## 1.18.0 - 2026-12-19
 
 - Repair the HTTPS gateway script mode on extracted releases and cached
